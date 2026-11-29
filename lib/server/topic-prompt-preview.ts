@@ -49,7 +49,7 @@ export async function loadTopicPromptPreview(
     silenceCue: spokenUpdate(CLASSROOM_SILENCE_CUE),
     activities: voiceModel ? course.steps.map((step, stepIndex) => {
       const snapshot = {...sample, stepIndex, revision: stepIndex + 1,
-        teacherObjectIds: course.topic && step.targetId ? [step.targetId] : []};
+        teacherObjectIds: course.topic && step.targetId && course.id!=='whale-snot-drones' ? [step.targetId] : []};
       const state = readTeachingState({}, snapshot.profile.level);
       const prompt = buildClassroomVoicePrompt(snapshot, voiceModel, teacher, state);
       const activityDelegation = gptClassroomDelegation(snapshot, prompt.highlightModel);

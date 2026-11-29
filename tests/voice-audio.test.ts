@@ -87,7 +87,7 @@ class FakeSource {
   buffer:unknown; onended: (() => void) | null = null; startedAt: number | null = null; stopped = false; disconnected = false;
   connect() {} start(at: number) { this.startedAt = at; } stop() { this.stopped = true; } disconnect() { this.disconnected = true; }
 }
-function audioHarness(options: { addModule?: () => Promise<void>;now?:()=>number;onAudioDiagnostics?:()=>void } = {}) {
+function audioHarness(options: { addModule?: () => Promise<void>;now?:()=>number;onAudioDiagnostics?:()=>void;playbackLeadMs?:number } = {}) {
   const sources: FakeSource[] = [], messages:Record<string,unknown>[] = [], issues: string[] = [], frames: string[] = [], levels: [string, number][] = [], queues: number[] = [];
   let tick: (() => void) | null = null, cleared = 0, trackStops = 0, moduleCalls = 0;
   const capture = { port: { onmessage: null as ((event:CaptureEvent) => void) | null, postMessage: (message:Record<string,unknown>) => messages.push(message), close() {} }, onprocessorerror: null, connect() {}, disconnect() {} };
@@ -110,7 +110,7 @@ function audioHarness(options: { addModule?: () => Promise<void>;now?:()=>number
   };
   const playbackStates:{running:boolean;audiblePending:boolean}[]=[],metrics:import('../lib/voice-audio').PcmPlaybackMetrics[]=[],audioDiagnostics:import('../lib/classroom-audio-diagnostics').AudioContinuityStats[]=[];
   const unavailable:import('../lib/voice-audio').PcmUnavailablePlayback[]=[];const audible:import('../lib/voice-audio').PcmAudiblePlayback[]=[],captureMetrics:import('../lib/voice-audio').PcmCaptureMetrics[]=[];
-  const audio = new PcmVoiceAudio({ inputSampleRate: 16000, frameMs: 20, onFrame: (frame,metrics) => {frames.push(frame);if(metrics)captureMetrics.push(metrics);}, onLevel: (role, level) => levels.push([role, level]), onQueue: value => queues.push(value), onIssue: message => issues.push(message),onPlaybackState:state=>playbackStates.push(state),onPlaybackMetrics:state=>metrics.push(state),onAudiblePlayback:event=>audible.push(event),onPlaybackUnavailable:event=>unavailable.push(event),onAudioDiagnostics:state=>{audioDiagnostics.push(state);options.onAudioDiagnostics?.();} }, dependencies);
+  const audio = new PcmVoiceAudio({ playbackLeadMs:options.playbackLeadMs, inputSampleRate: 16000, frameMs: 20, onFrame: (frame,metrics) => {frames.push(frame);if(metrics)captureMetrics.push(metrics);}, onLevel: (role, level) => levels.push([role, level]), onQueue: value => queues.push(value), onIssue: message => issues.push(message),onPlaybackState:state=>playbackStates.push(state),onPlaybackMetrics:state=>metrics.push(state),onAudiblePlayback:event=>audible.push(event),onPlaybackUnavailable:event=>unavailable.push(event),onAudioDiagnostics:state=>{audioDiagnostics.push(state);options.onAudioDiagnostics?.();} }, dependencies);
   const stream = { getTracks: () => [{ stop: () => { trackStops++; } }] } as unknown as MediaStream;
   return { audio, stream, capture, context, sources, messages, issues, frames, levels, queues, playbackStates,metrics,audioDiagnostics,audible,unavailable,captureMetrics,tick: () => tick?.(), get cleared() { return cleared; }, get trackStops() { return trackStops; }, get moduleCalls() { return moduleCalls; } };
 }
@@ -278,4 +278,49 @@ test('a context suspension between polling ticks discards the pending measuremen
  const h=audioHarness();h.audio.playChunk(tone(.1),24000,undefined,'measure-paused');
  h.context.state='suspended';h.context.onstatechange?.();h.context.state='running';h.context.currentTime=.05;h.tick();
  assert.equal(h.audible.length,0);assert.deepEqual(h.unavailable,[{measurementId:'measure-paused',reason:'playback_clock'}]);h.audio.close();
+});
+
+// The fixture is the SAME adult PCM in both passes. This trace is reconstructed
+// from reported extrema, not an unavailable recording of the original session.
+test('fixed 100ms adult PCM packets compare 15/180ms lead with identical bounded jitter', () => {
+  const wavPath = process.env.TEEKO_REPLAY_WAV;
+  const bytes = wavPath ? readFileSync(wavPath) : null;
+  function frames() {
+    if (!bytes) return Array.from({length:100},()=>tone(.1));
+    assert.equal(bytes.toString('ascii',0,4),'RIFF');
+    let offset=12;
+    while(offset+8<=bytes.length){const size=bytes.readUInt32LE(offset+4);if(bytes.toString('ascii',offset,offset+4)==='data'){
+      const data=bytes.subarray(offset+8,offset+8+size),result:string[]=[];
+      for(let i=0;i<data.length;i+=4800){const frame=Buffer.alloc(4800);data.copy(frame,0,i,Math.min(i+4800,data.length));result.push(frame.toString('base64'));}return result;
+    }offset+=8+size+(size%2);}throw new Error('PCM data missing');
+  }
+  const input=frames(),arrival=input.map((_,i)=>i*100+(i%10===5?136:0));
+  // Delay is repaid over the following packets, while preserving wire order.
+  for(let i=1;i<arrival.length;i++)arrival[i]=Math.max(arrival[i],arrival[i-1]+1);
+  const replay=(lead:number)=>{const h=audioHarness({playbackLeadMs:lead});let zero=0;
+    input.forEach((frame,i)=>{h.context.currentTime=arrival[i]/1000;h.tick();if(i&&h.queues.at(-1)===0)zero++;h.audio.playChunk(frame,24000,'adult');});
+    const starts=h.sources.map(source=>source.startedAt!);let maxGap=0;
+    for(let i=1;i<starts.length;i++)maxGap=Math.max(maxGap,Math.round((starts[i]-starts[i-1]-.1)*1000));
+    const result={leadMs:lead,firstScheduledMs:Math.round(starts[0]*1000),bufferZeroAtArrival:zero,maxPlaybackGapMs:maxGap};
+    h.audio.cancelPlayback();assert(h.sources.every(source=>source.stopped||(source.startedAt!+.1<=h.context.currentTime)),'barge-in cancels all future buffered sources');h.audio.close();return result;
+  };
+  assert(input.length>0,'synthetic fixture must contain audio');
+  const baseline=replay(15),buffered=replay(180);console.log('TEEKO_REPLAY '+JSON.stringify({fixture:wavPath?'adult_synthetic':'constant_test_pcm',packets:input.length,maxArrivalGapMs:236,baseline,buffered}));
+  assert(baseline.maxPlaybackGapMs>=120);assert.equal(buffered.maxPlaybackGapMs,0);assert.equal(buffered.bufferZeroAtArrival,0);assert.equal(buffered.firstScheduledMs-baseline.firstScheduledMs,165);
+});
+
+test('sample cues wait for actual phrase playback and cancel on barge-in, suspension, or late arrival',()=>{
+ const h=audioHarness();let marks=0;
+ h.audio.atPlaybackSample({timelineId:'phrase',sample:2400,onPlayed:()=>marks++});
+ h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'phrase',startSample:0});
+ assert.equal(h.sources[0].startedAt,.18);h.context.currentTime=.27;h.tick();assert.equal(marks,0);
+ h.context.currentTime=.281;h.tick();assert.equal(marks,1);
+ h.audio.atPlaybackSample({timelineId:'phrase',sample:2400,onPlayed:()=>marks++});h.tick();assert.equal(marks,1,'late cue must be omitted');
+ h.audio.atPlaybackSample({timelineId:'next',sample:2400,onPlayed:()=>marks++});h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'next',startSample:0});h.audio.cancelPlayback();h.context.currentTime=2;h.tick();assert.equal(marks,1);
+ h.audio.atPlaybackSample({timelineId:'suspend',sample:2400,onPlayed:()=>marks++});h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'suspend',startSample:0});h.context.state='suspended';h.context.onstatechange?.();h.context.currentTime=3;h.tick();assert.equal(marks,1);h.context.state='running';h.tick();assert.equal(marks,1);h.audio.close();
+});
+
+
+test('a stalled browser main thread omits a cue after its display window',()=>{
+ const h=audioHarness();let marks=0;h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'late',startSample:0});h.audio.atPlaybackSample({timelineId:'late',sample:1200,onPlayed:()=>marks++});h.context.currentTime=1;h.tick();assert.equal(marks,0);h.audio.close();
 });

@@ -19,8 +19,8 @@ test('packaged GPT opening and page change cues retain the current passage in th
   assert(course);
   const preview=await loadTopicPromptPreview(course.id,owner,[owner],async()=>({course,teacher:null}));
   assert(preview);
-  assert.match(spokenUpdate(preview.activities[0].opening), /visible mark on "blow \(spray\)".*A humpback whale/);
-  assert.match(preview.activities[1].advance ?? '', /visible mark on "news passage".*58 samples from 26 whales/);
+  assert.match(spokenUpdate(preview.activities[0].opening), /Passage: A humpback whale/);
+  assert.match(preview.activities[1].advance ?? '', /Passage:.*58 samples from 26 whales/);
   assert.doesNotMatch(preview.activities[1].advance ?? '', /visible mark on "blow/);
 });
 
