@@ -1,3 +1,4 @@
+import {supportsTopicSpeechMark} from './topic-speech-mark';
 import type {ClassroomSnapshot} from '../classroom-contract';
 import {classroomInitialCue, GPT_ROBOT_HIGHLIGHT_MODEL, GPT_ROBOT_HIGHLIGHT_POLICY, gptRobotHighlightCue} from '../classroom-cues';
 import type {FrozenTeacherConfig} from '../teacher-agent';
@@ -11,7 +12,7 @@ export function packagedTopicEntryCue(snapshot: ClassroomSnapshot, opening = fal
   const reading = classroomReadingReference(snapshot);
   if (!step || !reading) return;
   const object = snapshot.course.pages.find(page => page.id === step.pageId)?.objects.find(item => item.id === step.targetId);
-  const marked = object && snapshot.teacherObjectIds.includes(object.id) ? object.label : null;
+  const marked = object && !supportsTopicSpeechMark(snapshot) && snapshot.teacherObjectIds.includes(object.id) ? object.label : null;
   const start = opening ? 'Greet briefly. ' : 'The new activity is ready. ';
   const delivery = reading.phase === 'read'
     ? 'Read the current English passage aloud now, then ask one short question.'

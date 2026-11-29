@@ -108,8 +108,9 @@ test('same-class server snapshots apply; late events after stop cannot restart p
   const h = harness(), ready = h.client.start(); await tick(); h.socket.emit({ type: 'ready', inputSampleRate: 16000, outputSampleRate: 24000 }); await ready;
   h.socket.emit({ type: 'snapshot', classroom: { id: 'classroom-1', revision: 2 } });
   h.socket.emit({ type: 'snapshot', classroom: { id: 'another', revision: 3 } }); assert.equal(h.snapshots.length, 1);
+  h.socket.emit({ type: 'interrupt', playbackId: 1 }); assert.equal(h.snapshots.length, 1);
   h.client.setMuted(true); assert.equal(h.track.enabled, false);
-  await h.client.stop(); h.socket.emit({ type: 'audio', audio: 'AAAA', sampleRate: 24000 }); assert.equal(h.playback, 0);
+  await h.client.stop(); h.socket.emit({ type: 'audio', audio: 'AAAA', sampleRate: 24000 }); assert.equal(h.playback, 0); assert.equal(h.snapshots.length, 1);
   assert.equal(h.client.sendText('late'), false);
 });
 
@@ -425,4 +426,18 @@ test('stopped capture candidates can migrate only after an explicit new binding 
   h.socket.emit({type:'audio',audio:'AAAA',sampleRate:24000,latencyMeasurementId:latencyIds.measurementId});h.advance(100);h.options.onAudiblePlayback?.({measurementId:h.latencyTags[0]??latencyIds.measurementId,atMs:280});
   assert.equal(h.sent.filter(e=>e.type==='diagnostic.latency').length,approved?1:0);
  }
+});
+
+test('topic marks require played samples; heartbeat preserves them and interruption/page change revoke old callbacks',async()=>{
+ const {bundledTopicContent}=await import('../lib/server/topic-content');const {courses}=await bundledTopicContent();
+ const course=courses.find(c=>c.id==='whale-snot-drones')!;const h=harness();h.client.dispose();
+ let audioOptions!:PcmVoiceAudioOptions;const cues:import('../lib/voice-audio').PcmPlaybackCue[]=[];let clears=0;
+ const snapshots:ClassroomSnapshot[]=[];const client=new ClassroomVoiceClient({classroomId:'classroom-1',provider:'openai',onState(){},onSnapshot:s=>snapshots.push(s),onLevel(){},onError(){}},{...h.dependencies,audio:o=>{audioOptions=o;return{startCapture:async()=>{},playChunk(){},atPlaybackSample:c=>cues.push(c),cancelPlayback(){clears++;},mute(){},resume:async()=>{},close(){}};}});
+ const starting=client.start();await tick();h.socket.emit({type:'ready',inputSampleRate:24000,outputSampleRate:24000});await starting;
+ const s=teacherSnapshot({id:'classroom-1',course,stepIndex:0,preferences:{provider:'openai',language:'english',style:'gentle',voice:'female',soundEffects:false}});h.socket.emit({type:'snapshot',classroom:s});
+ const mark={type:'topic.mark',contextKey:`${s.id}:1:0`,objectId:'blow',streamId:'first',sample:1000};h.socket.emit(mark);assert.equal(cues.length,1);assert.deepEqual(snapshots.at(-1)?.teacherObjectIds,[]);
+ cues[0].onPlayed();assert.deepEqual(snapshots.at(-1)?.teacherObjectIds,['blow']);h.socket.emit({type:'snapshot',classroom:{...s,revision:2}});assert.deepEqual(snapshots.at(-1)?.teacherObjectIds,['blow']);
+ h.socket.emit({type:'interrupt',playbackId:2});assert.deepEqual(snapshots.at(-1)?.teacherObjectIds,[]);cues[0].onPlayed();assert.deepEqual(snapshots.at(-1)?.teacherObjectIds,[]);
+ h.socket.emit(mark);const old=cues.at(-1)!;h.socket.emit({type:'snapshot',classroom:{...s,revision:3,stepIndex:1}});old.onPlayed();assert.deepEqual(snapshots.at(-1)?.teacherObjectIds,[]);assert(clears>=2);
+ h.socket.emit(mark);assert.equal(cues.length,2,'old page cue refused');client.dispose();audioOptions.onLevel('teacher',0);
 });

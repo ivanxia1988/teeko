@@ -83,14 +83,14 @@ test('a packaged topic is discoverable, opens its bundled version, and saves top
  assert.notEqual(reopened.id,first.id);
 });
 
-test('GPT Live packaged topic marks the current planned object when opened and after a spoken next page',{skip:!database},async t=>{
+test('GPT Live packaged topic never pre-marks objects on entry or a spoken next page',{skip:!database},async t=>{
  const {pool,owner,service}=await fixture(t);
  const content=await loadTopicContent(fileURLToPath(new URL('../courses/topics',import.meta.url)));
  await publishTrialCourses(pool,content.courses);
  const classroom=await service.create(owner,'whale-snot-drones',{...DEFAULT_CLASSROOM_PREFERENCES,provider:'openai'});
  assert.deepEqual(classroom.teacherObjectIds,[]);
  const {snapshot,epoch,ownerToken}=await service.claim(owner,classroom.id);
- assert.deepEqual(snapshot.teacherObjectIds,['blow']);
+ assert.deepEqual(snapshot.teacherObjectIds,[]);
  assert.deepEqual(snapshot.outcomes,[]);
  assert.equal(snapshot.feedback,null);
 
@@ -100,7 +100,7 @@ test('GPT Live packaged topic marks the current planned object when opened and a
  assert.equal(navigation,'navigation');
  const second=await service.get(owner,classroom.id);
  assert.equal(second.course.steps[second.stepIndex].pageId,'whale-read');
- assert.deepEqual(second.teacherObjectIds,['news-passage']);
+ assert.deepEqual(second.teacherObjectIds,[]);
  assert.deepEqual(second.outcomes,[{stepId:snapshot.course.steps[snapshot.stepIndex].id,status:'unassessed'}]);
  assert.equal(second.feedback,null);
 
@@ -108,10 +108,7 @@ test('GPT Live packaged topic marks the current planned object when opened and a
  assert.deepEqual(stored.helped_steps,[]);
  assert.deepEqual(stored.teaching_state.hints??{},{});
  const events=(await pool.query("SELECT step_index,revision,actor,status,details FROM teeko_classroom_journal WHERE classroom_id=$1 AND name='highlight_objects' ORDER BY id",[classroom.id])).rows;
- assert.deepEqual(events.map(event=>[event.step_index,event.revision,event.actor,event.status,event.details.source,event.details.highlighted]),[
-  [0,snapshot.revision,'application','confirmed','application',['blow']],
-  [1,second.revision,'application','confirmed','application',['news-passage']],
- ]);
+ assert.deepEqual(events,[]);
 });
 
 test('topic history paginates persisted own records with stable ties and separate advice status',{skip:!database},async t=>{

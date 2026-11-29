@@ -152,6 +152,8 @@ export class ClassroomService {
   }
   private async snapshot(db:PoolClient,row:Row,course?:PublishedCourse):Promise<ClassroomSnapshot>{return {id:row.id,course:course??await this.course(db,row),profile:row.profile,preferences:row.preferences,status:row.status,revision:row.revision,connectionEpoch:row.connection_epoch,stepIndex:row.step_index,elapsedSeconds:Math.floor(Number(row.elapsed_ms)/1000),remainingSeconds:Math.max(0,Math.ceil((Number(row.max_ms)-Number(row.elapsed_ms))/1000)),maxSeconds:Number(row.max_ms)/1000,outcomes:row.outcomes,teacherObjectIds:row.teacher_object_ids,feedback:row.feedback,endReason:row.end_reason,startedAt:row.started_at.toISOString(),endedAt:row.ended_at?.toISOString()??null,reportStatus:'unavailable'};}
   private async markPlannedTopicObject(db:PoolClient,row:Row,course:PublishedCourse){
+    // Whale marks are ephemeral and scheduled on the browser audio clock.
+    if(course.id==='whale-snot-drones'&&course.version==='1')return;
     if(!course.topic||row.status!=='active'||row.preferences.provider!=='openai')return;
     const step=course.steps[row.step_index],target=step?.targetId;
     if(!target||row.teacher_object_ids.includes(target)||!course.pages.find(page=>page.id===step.pageId)?.objects.some(object=>object.id===target))return;

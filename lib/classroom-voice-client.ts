@@ -19,7 +19,7 @@ export type ClassroomAnnotationInput={contextKey:string;action:'draw'|'undo';str
 const RECOVERY_NOTICE='语音连接正在恢复，请稍等片刻，再继续说话。';
 
 type VoiceState = 'connecting' | 'connected' | 'closed' | 'error';
-type AudioOwner = Pick<PcmVoiceAudio, 'startCapture' | 'playChunk' | 'cancelPlayback' | 'mute' | 'resume' | 'close'> & Partial<Pick<PcmVoiceAudio,'flushAudioDiagnostics'>>;
+type AudioOwner = Pick<PcmVoiceAudio, 'startCapture' | 'playChunk' | 'cancelPlayback' | 'mute' | 'resume' | 'close'> & Partial<Pick<PcmVoiceAudio,'flushAudioDiagnostics'|'atPlaybackSample'>>;
 export type ClassroomVoiceClientOptions = {
   classroomId: string; provider: 'qwen' | 'openai' | 'grok';
   onState(state: VoiceState): void;
@@ -81,6 +81,8 @@ export class ClassroomVoiceClient {
   private diagnosticResponses=new Map<string,{turnId:string;at:number;started:boolean;completed:boolean;lastSample:number;metrics:PcmPlaybackMetrics|null}>();
   private playbackProbe:string|null=null;
   private playbackId=0;
+  private topicMark:{contextKey:string;objectId:string}|null=null;
+  private topicMarkGeneration=0;
   private playbackKnown=true;
   private playbackState:PcmPlaybackState|null=null;
   private chalkSnapshot:ClassroomSnapshot|null=null;
@@ -196,17 +198,19 @@ export class ClassroomVoiceClient {
       if(this.ready&&Object.keys(event).length===2&&typeof event.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(event.id)){this.playbackProbe=event.id;this.reportPlayback();}
     } else if(typeof event.type==='string'&&event.type.startsWith('chalk.')){
       if(this.ready&&!this.startResolve&&this.options.onChalk)this.chalk.receive(event);
+    } else if(event.type==='topic.mark'){
+      this.receiveTopicMark(event);
     } else if (event.type === 'audio' && this.ready && typeof event.audio === 'string' && event.sampleRate === 24000){
       const tag=event.diagnosticSpanId===undefined?this.diagnosticSpan:typeof event.diagnosticSpanId==='string'&&this.diagnosticResponses.has(event.diagnosticSpanId)?event.diagnosticSpanId:null;
       // Unknown mixed tails may still contain an earlier span. Its completion is no longer measurable.
       if(event.diagnosticSpanId!==undefined&&tag===null)this.clearDiagnosticPlayback();
-      this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.playChunk(event.audio, 24000,tag??undefined,this.latency.audio(event.latencyMeasurementId));
-    } else if (event.type === 'interrupt') {this.audio?.flushAudioDiagnostics?.();this.latency.interrupt();this.clearDiagnosticPlayback();this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.cancelPlayback();}
+      this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.playChunk(event.audio, 24000,tag??undefined,this.latency.audio(event.latencyMeasurementId),this.topicTimeline(event));
+    } else if (event.type === 'interrupt') {this.clearTopicMark();this.audio?.flushAudioDiagnostics?.();this.latency.interrupt();this.clearDiagnosticPlayback();this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.cancelPlayback();}
     else if (event.type === 'snapshot') {
       const value = event.classroom;
       if (value && typeof value === 'object' && 'id' in value && value.id === this.options.classroomId && 'revision' in value && Number.isInteger(value.revision)) {
         if(!this.chalkSnapshot||(value.revision as number)>=this.chalkSnapshot.revision){this.audioDiagnosticContextChanged(value as ClassroomSnapshot);this.chalkSnapshot=value as ClassroomSnapshot;this.latencyContextChanged(this.chalkSnapshot);this.chalk.contextChanged();if(this.pointPending&&this.pointPending.scope!==this.pointScope())this.clearPoint('superseded');}
-        this.options.onSnapshot(value as ClassroomSnapshot);
+        this.publishSnapshot(value as ClassroomSnapshot);
       }
     } else if (event.type === 'error') { const failure = classroomVoiceFailure(event.code); this.fail(failure.message, failure.code); }
     else if (event.type === 'closed') {
@@ -214,6 +218,29 @@ export class ClassroomVoiceClient {
       this.stopped = true; this.releaseLocal(); this.startResolve?.(); this.startResolve = null; this.startReject = null; this.closeResolve?.();
       this.socket?.close(); this.options.onState('closed');
     }
+  }
+  private topicTimeline(event:Record<string,unknown>){
+    if(typeof event.topicStreamId!=='string'||event.topicStreamId.length<1||event.topicStreamId.length>128||!Number.isSafeInteger(event.topicStartSample)||(event.topicStartSample as number)<0)return;
+    return {id:event.topicStreamId,startSample:event.topicStartSample as number};
+  }
+  private clearTopicMark(publish=true){
+    const hadMark=this.topicMark!==null;
+    this.topicMark=null;
+    this.topicMarkGeneration++;
+    if(publish&&hadMark&&this.chalkSnapshot)this.publishSnapshot(this.chalkSnapshot);
+  }
+  private publishSnapshot(snapshot:ClassroomSnapshot){
+    const mark=this.topicMark;
+    this.options.onSnapshot(mark&&mark.contextKey===this.audioDiagnosticContext?{...snapshot,teacherObjectIds:[...new Set([...snapshot.teacherObjectIds,mark.objectId])]}:snapshot);
+  }
+  private receiveTopicMark(event:Record<string,unknown>){
+    const snapshot=this.chalkSnapshot,step=snapshot?.course.steps[snapshot.stepIndex];
+    if(!this.ready||this.stopped||this.options.provider!=='openai'||!snapshot?.course.topic||snapshot.status!=='active'||event.contextKey!==this.audioDiagnosticContext||event.objectId!==step?.targetId||typeof event.streamId!=='string'||event.streamId.length>128||!Number.isSafeInteger(event.sample)||(event.sample as number)<1)return;
+    const generation=this.topicMarkGeneration,contextKey=this.audioDiagnosticContext!,objectId=event.objectId as string;
+    this.audio?.atPlaybackSample?.({timelineId:event.streamId,sample:event.sample as number,onPlayed:()=>{
+      if(this.stopped||generation!==this.topicMarkGeneration||contextKey!==this.audioDiagnosticContext||!this.chalkSnapshot)return;
+      this.topicMark={contextKey,objectId};this.publishSnapshot(this.chalkSnapshot);
+    }});
   }
   private pointScope(){
     try{
@@ -257,7 +284,7 @@ export class ClassroomVoiceClient {
     const next=snapshot.status==='active'&&Number.isSafeInteger(snapshot.connectionEpoch)&&snapshot.connectionEpoch>0&&Number.isSafeInteger(snapshot.stepIndex)&&snapshot.stepIndex>=0?`${snapshot.id}:${snapshot.connectionEpoch}:${snapshot.stepIndex}`:null;
     if(next===this.audioDiagnosticContext)return;
     // Flush while the old context is still bound; telemetry must not relabel old audio.
-    this.audio?.flushAudioDiagnostics?.();this.audioDiagnosticContext=next;
+    this.audio?.flushAudioDiagnostics?.();if(this.audioDiagnosticContext!==null&&this.options.provider==='openai'&&snapshot.course.id==='whale-snot-drones'&&snapshot.course.version==='1')this.audio?.cancelPlayback();this.clearTopicMark(false);this.audioDiagnosticContext=next;
   }
   private reportAudioDiagnostics(audioStats:AudioContinuityStats){
     if(!this.ready||this.stopped||this.recoveryChecking||!this.audioDiagnosticContext||!this.playbackKnown)return;
@@ -303,6 +330,7 @@ export class ClassroomVoiceClient {
     if(this.send({type:'playback.state',probeId:this.playbackProbe,playbackId:this.playbackId,running:true,audiblePending:false}))this.playbackProbe=null;
   }
   private releaseLocal() {
+    this.clearTopicMark();
     this.audioDiagnosticContext=null;
     this.recoveryChecking=false;if(this.lastClientError===RECOVERY_NOTICE)this.reportError('');
     this.clearPoint('not_ready');flushClassroomPointObservations(this.options.classroomId);this.latency.reset();this.latencyScope=null;this.clearDiagnosticPlayback();this.chalk.close();this.chalkSnapshot=null;
