@@ -2,23 +2,28 @@ import { z } from 'zod';
 import { accountResponse } from './account-http';
 import { AccountError } from './account-service';
 import { hasAdminHost } from './admin-origin';
-import { courseAssetPattern } from './course-package';
-import { CoursePublishingError, type CoursePublishingService } from './course-publishing';
+import { courseAssetPattern, courseIdPattern, courseVersionPattern } from './course-package';
+import { CoursePublishingError, type CourseImportSummary, type CoursePublishingService } from './course-publishing';
 import { CourseRequestError, readCourseRequestJson } from './course-request-body';
 
 const endpoint = '/api/v1/admin/courses';
 const uuid = z.string().uuid();
+const syncBody = z.object({
+  courseId: z.string().max(80).regex(courseIdPattern),
+  version: z.string().max(30).regex(courseVersionPattern).optional(),
+}).strict();
 type CourseService = Pick<CoursePublishingService, 'list' | 'stage' | 'publish' | 'activate' | 'getDraftAsset'>;
 
 export function isAdminCourseApi(path: string): boolean {
   return path === endpoint || path.startsWith(`${endpoint}/`);
 }
 
-export function createAdminCourseHandler({origin, authenticate, limit, service}: {
+export function createAdminCourseHandler({origin, authenticate, limit, service, sync}: {
   origin: string;
   authenticate: (request: Request) => Promise<{id: string} | null>;
   limit: (id: string, isWrite: boolean) => Promise<void>;
   service: CourseService;
+  sync?: (input: {courseId: string; version?: string; actor: string}) => Promise<CourseImportSummary>;
 }) {
   const problem = (code: string, message: string, status: number, issues?: string[]) =>
     accountResponse({ok: false, error: {code, message, ...(issues?.length ? {issues} : {})}}, status);
@@ -38,6 +43,11 @@ export function createAdminCourseHandler({origin, authenticate, limit, service}:
       await limit(user.id, isWrite);
 
       const actor = `admin:${user.id}`;
+      if (isWrite && sync && pathname === `${endpoint}/sync`) {
+        const body = syncBody.safeParse(await readCourseRequestJson(request, 2048));
+        if (!body.success) return problem('INVALID_INPUT', '请填写有效的课程 ID 和版本。', 400);
+        return accountResponse({ok: true, course: await sync({...body.data, actor})});
+      }
       if (pathname === endpoint) {
         if (isWrite) return accountResponse({ok: true, course: await service.stage(await readCourseRequestJson(request), actor)}, 201);
         return accountResponse({ok: true, courses: await service.list()});

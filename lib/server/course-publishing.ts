@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import type { PublishedCourse } from '../classroom-contract';
 import {
   courseAssetByteLimit, courseAssetPattern, courseIdPattern, courseManifestByteLimit, courseVersionPattern, isReservedTopicId,
   normalizeTopicCourse, validateCourseAssetBytes, validateCoursePackageContent, type CourseAsset,
 } from './course-package';
-import { bundledTopicContent } from './topic-content';
+import { bundledTopicContent, readBundledTopicMaterial } from './topic-content';
 
 export type CoursePackageUpload = { course: unknown; authorNotes: string; assets: Record<string, string> };
 export type CourseImportSummary = {
@@ -98,6 +99,7 @@ type ImportRow = {
   created_at: Date; published_at: Date | null; is_current: boolean;
 };
 type AssetRow = { bytes: Buffer; content_type: string };
+type CheckedPackage = Awaited<ReturnType<typeof validateUploadedCoursePackage>>;
 const summaryFields = 'i.id,i.course_id,i.version,i.manifest,i.author_notes,i.created_at,i.published_at,coalesce(r.import_id=i.id,false) AS is_current';
 const summaryFrom = 'teeko_course_imports i LEFT JOIN teeko_topic_releases r ON r.course_id=i.course_id';
 
@@ -112,6 +114,14 @@ function summary(row: ImportRow): CourseImportSummary {
 
 function assetFrom(row: AssetRow | undefined): CourseAsset | null {
   return row ? { bytes: Uint8Array.from(row.bytes), contentType: row.content_type } : null;
+}
+
+function encodeAssets(assets: Iterable<readonly [string, Uint8Array]>): Record<string, string> {
+  return Object.fromEntries([...assets].map(([name, bytes]) => [name, Buffer.from(bytes).toString(name.endsWith('.svg') ? 'utf8' : 'base64')]));
+}
+
+function syncConflict() {
+  return new CoursePublishingError('COURSE_VERSION_CONFLICT', 409, '本地已保存同版本的不同教材内容。');
 }
 
 export class CoursePublishingService {
@@ -130,26 +140,38 @@ export class CoursePublishingService {
     } finally { db.release(); }
   }
 
-  async stage(input: unknown, actor: string): Promise<CourseImportSummary> {
-    const { course, authorNotes, assets } = await validateUploadedCoursePackage(input);
+  private async stageChecked(db: PoolClient, { course, authorNotes, assets }: CheckedPackage, actor: string): Promise<ImportRow> {
     const checksums = [...assets.keys()].sort().map(name => [name, sha256(assets.get(name)!.bytes)]);
     const checksum = sha256(JSON.stringify([course, authorNotes, checksums]));
-    return this.transaction(async db => {
-      const inserted = await db.query<{ id: string }>(`INSERT INTO teeko_course_imports(id,course_id,version,manifest,author_notes,package_checksum,created_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (course_id,version,package_checksum) DO NOTHING RETURNING id`,
-      [randomUUID(), course.id, course.version, JSON.stringify(course), authorNotes, checksum, actor]);
-      const newId = inserted.rows[0]?.id;
-      if (newId) {
-        for (const [name, asset] of assets) await db.query('INSERT INTO teeko_course_import_assets(import_id,name,content_type,bytes) VALUES($1,$2,$3,$4)', [newId, name, asset.contentType, Buffer.from(asset.bytes)]);
-      }
-      const result = await db.query<ImportRow>(`SELECT ${summaryFields} FROM ${summaryFrom} WHERE i.course_id=$1 AND i.version=$2 AND i.package_checksum=$3`, [course.id, course.version, checksum]);
-      return summary(result.rows[0]);
-    });
+    const inserted = await db.query<{ id: string }>(`INSERT INTO teeko_course_imports(id,course_id,version,manifest,author_notes,package_checksum,created_by)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (course_id,version,package_checksum) DO NOTHING RETURNING id`,
+    [randomUUID(), course.id, course.version, JSON.stringify(course), authorNotes, checksum, actor]);
+    const newId = inserted.rows[0]?.id;
+    if (newId) {
+      for (const [name, asset] of assets) await db.query('INSERT INTO teeko_course_import_assets(import_id,name,content_type,bytes) VALUES($1,$2,$3,$4)', [newId, name, asset.contentType, Buffer.from(asset.bytes)]);
+    }
+    const result = await db.query<ImportRow>(`SELECT ${summaryFields} FROM ${summaryFrom} WHERE i.course_id=$1 AND i.version=$2 AND i.package_checksum=$3`, [course.id, course.version, checksum]);
+    return result.rows[0];
+  }
+
+  async stage(input: unknown, actor: string): Promise<CourseImportSummary> {
+    const checked = await validateUploadedCoursePackage(input);
+    return this.transaction(async db => summary(await this.stageChecked(db, checked, actor)));
   }
 
   async list(): Promise<CourseImportSummary[]> {
     const result = await this.pool.query<ImportRow>(`SELECT ${summaryFields} FROM ${summaryFrom} ORDER BY i.created_at DESC,i.id DESC LIMIT 100`);
     return result.rows.map(summary);
+  }
+
+  private async lockCourse(db: PoolClient, courseId: string) {
+    await db.query("SELECT pg_advisory_xact_lock(hashtext('teeko-topic-publish'), hashtext($1))", [courseId]);
+  }
+
+  private async setCurrent(db: PoolClient, row: ImportRow, actor: string, action: 'publish' | 'activate'): Promise<CourseImportSummary> {
+    await db.query('INSERT INTO teeko_topic_releases(course_id,import_id) VALUES($1,$2) ON CONFLICT (course_id) DO UPDATE SET import_id=EXCLUDED.import_id', [row.course_id, row.id]);
+    await db.query('INSERT INTO teeko_course_release_history(import_id,action,actor) VALUES($1,$2,$3)', [row.id, action, actor]);
+    return summary((await db.query<ImportRow>(`SELECT ${summaryFields} FROM ${summaryFrom} WHERE i.id=$1`, [row.id])).rows[0]);
   }
 
   private async release(importId: string, actor: string, action: 'publish' | 'activate'): Promise<CourseImportSummary> {
@@ -159,9 +181,8 @@ export class CoursePublishingService {
       const found = await db.query<{ course_id: string }>('SELECT course_id FROM teeko_course_imports WHERE id=$1', [importId]);
       const courseId = found.rows[0]?.course_id;
       if (!courseId) throw absent();
-      await db.query("SELECT pg_advisory_xact_lock(hashtext('teeko-topic-publish'), hashtext($1))", [courseId]);
-      const readImport = async () => (await db.query<ImportRow>(`SELECT ${summaryFields} FROM ${summaryFrom} WHERE i.id=$1`, [importId])).rows[0];
-      const row = await readImport();
+      await this.lockCourse(db, courseId);
+      const row = (await db.query<ImportRow>(`SELECT ${summaryFields} FROM ${summaryFrom} WHERE i.id=$1`, [importId])).rows[0];
       if (action === 'publish') {
         if (row.published_at) return summary(row);
         const version = BigInt(row.version);
@@ -175,14 +196,56 @@ export class CoursePublishingService {
         if (!row.published_at) throw new CoursePublishingError('COURSE_NOT_PUBLISHED', 409, '请选择已发布的教材版本。');
         if (row.is_current) return summary(row);
       }
-      await db.query('INSERT INTO teeko_topic_releases(course_id,import_id) VALUES($1,$2) ON CONFLICT (course_id) DO UPDATE SET import_id=EXCLUDED.import_id', [courseId, importId]);
-      await db.query('INSERT INTO teeko_course_release_history(import_id,action,actor) VALUES($1,$2,$3)', [importId, action, actor]);
-      return summary(await readImport());
+      return this.setCurrent(db, row, actor, action);
     });
   }
 
   publish(importId: string, actor: string) { return this.release(importId, actor, 'publish'); }
   activate(importId: string, actor: string) { return this.release(importId, actor, 'activate'); }
+
+  async exportPublished(id: string, version?: string): Promise<CoursePackageUpload | null> {
+    if (id.length > 80 || !courseIdPattern.test(id) || isReservedTopicId(id) ||
+        (version !== undefined && (version.length > 30 || !courseVersionPattern.test(version)))) return null;
+    const fields = 'i.id,i.manifest,i.author_notes';
+    const result = version
+      ? await this.pool.query<ImportRow>(`SELECT ${fields} FROM teeko_course_imports i WHERE i.course_id=$1 AND i.version=$2 AND i.published_at IS NOT NULL`, [id, version])
+      : await this.pool.query<ImportRow>(`SELECT ${fields} FROM teeko_topic_releases r JOIN teeko_course_imports i ON i.id=r.import_id WHERE r.course_id=$1 AND i.published_at IS NOT NULL`, [id]);
+    const published = result.rows[0];
+    if (published) {
+      const assets = (await this.pool.query<{ name: string; bytes: Buffer }>('SELECT name,bytes FROM teeko_course_import_assets WHERE import_id=$1 ORDER BY name', [published.id])).rows;
+      const referenced = new Set(published.manifest.pages.map(page => page.image.split('/').at(-1)));
+      if (assets.length !== referenced.size || assets.some(asset => !referenced.has(asset.name) || !isAssetName(asset.name))) throw new Error('Published course images are unavailable.');
+      return { course: published.manifest, authorNotes: published.author_notes, assets: encodeAssets(assets.map(asset => [asset.name, asset.bytes])) };
+    }
+    const bundled = await readBundledTopicMaterial(id, version);
+    return bundled ? { course: bundled.course, authorNotes: bundled.authorNotes, assets: encodeAssets([...bundled.assets].map(([name, asset]) => [name, asset.bytes])) } : null;
+  }
+
+  // The sync caller binds the source and requires a loopback destination before calling this method.
+  async installSynced(input: unknown, actor: string): Promise<CourseImportSummary> {
+    const checked = await validateUploadedCoursePackage(input);
+    const { course, authorNotes, assets } = checked;
+    const bundled = await readBundledTopicMaterial(course.id, course.version);
+    if (bundled && (!isDeepStrictEqual(bundled.course, course) || bundled.authorNotes !== authorNotes ||
+        bundled.assets.size !== assets.size || [...bundled.assets].some(([name, asset]) => !isDeepStrictEqual(asset, assets.get(name))))) throw syncConflict();
+
+    return this.transaction(async db => {
+      await this.lockCourse(db, course.id);
+      const row = await this.stageChecked(db, checked, actor);
+      if (row.is_current) return summary(row);
+      if (row.published_at) return this.setCurrent(db, row, actor, 'activate');
+      const manifest = JSON.stringify(bundled?.course ?? course);
+      const hash = sha256(manifest);
+      const inserted = await db.query('INSERT INTO teeko_courses(id,version,manifest,checksum) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [course.id, course.version, manifest, hash]);
+      if (!inserted.rowCount) {
+        if (!bundled) throw syncConflict();
+        const matches = await db.query('SELECT 1 FROM teeko_courses WHERE id=$1 AND version=$2 AND manifest=$3::jsonb AND checksum=$4', [course.id, course.version, manifest, hash]);
+        if (!matches.rowCount) throw syncConflict();
+      }
+      await db.query('UPDATE teeko_course_imports SET published_at=clock_timestamp() WHERE id=$1', [row.id]);
+      return this.setCurrent(db, row, actor, 'publish');
+    });
+  }
 
   async listPublished(): Promise<PublishedCourse[]> {
     const result = await this.pool.query<{ manifest: PublishedCourse }>(`SELECT c.manifest FROM teeko_topic_releases r

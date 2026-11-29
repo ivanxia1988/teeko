@@ -17,6 +17,7 @@ import {ModelCredentialsError} from './model-credentials';
 import type {ClassroomSnapshot} from '../classroom-contract';
 import {createAdminCourseHandler,isAdminCourseApi} from './admin-course-http';
 import {CoursePublishingService} from './course-publishing';
+import {courseSyncConfigured, syncCourseFromSource} from './course-sync';
 let service:AdminService|undefined,initializing:Promise<void>|undefined;
 export function adminProblem(error:unknown){return error instanceof AdminError||error instanceof AccountError||error instanceof ModelCredentialsError?error:null;}
 export async function getAdminService(){
@@ -50,6 +51,7 @@ export async function handleAdminRequest(request:Request){
    origin:adminOrigin(),service:new CoursePublishingService(getAccountPool(readRuntimeEnv('DATABASE_URL'))),
    authenticate:req=>getAdminAuthService().session(adminSessionCookie(req)),
    limit:(id,write)=>getAccountService().limit(`admin-course:${write?'write':'read'}:${id}`,write?20:180,60),
+   sync:courseSyncConfigured()?syncCourseFromSource:undefined,
   })(request);
   const accounts=getAccountService(),admin=await getAdminService(),credentials=getModelCredentialsService();
   return createAdminHandler({origin:adminOrigin(),service:admin,authenticate:req=>getAdminAuthService().session(adminSessionCookie(req)),providers:providerStatus,

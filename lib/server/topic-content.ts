@@ -1,8 +1,9 @@
-import { lstat, readdir } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { PublishedCourse } from '../classroom-contract';
 import { TOPIC_CATALOG, type TopicCard } from '../topic-learning';
-import { courseAssetPattern, courseIdPattern, courseVersionPattern, readCourseAsset, readCoursePackage } from './course-package';
+import { courseAssetPattern, courseIdPattern, courseVersionPattern, readCourseAsset, readCoursePackage, type CourseAsset } from './course-package';
 
 type BundledCourse = PublishedCourse & { topic: NonNullable<PublishedCourse['topic']> };
 type TopicContent = { courses: BundledCourse[]; cards: TopicCard[] };
@@ -91,4 +92,31 @@ export async function readBundledTopicAsset(id: string, version: string, name: s
   const folder = join(bundledRoot, id, version, 'assets');
   if (!(await lstat(folder).catch(() => null))?.isDirectory()) return null;
   return readCourseAsset(join(folder, name));
+}
+
+export async function readBundledTopicMaterial(id: string, version?: string) {
+  const course = (await bundledTopicContent()).courses.findLast(candidate => candidate.id === id && (!version || candidate.version === version));
+  if (!course) return null;
+  const notes = await open(join(bundledRoot, course.id, course.version, 'AUTHOR-NOTES.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let authorNotes: string;
+  try {
+    const info = await notes.stat();
+    const limit = 128 * 1024;
+    if (!info.isFile() || info.size > limit) throw new Error('Bundled course notes are unavailable.');
+    const bytes = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await notes.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== info.size) throw new Error('Bundled course notes changed while reading.');
+    authorNotes = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytesRead));
+  } finally {
+    await notes.close();
+  }
+  const assets = new Map<string, CourseAsset>();
+  for (const page of course.pages) {
+    const name = page.image.split('/').at(-1)!;
+    if (assets.has(name)) continue;
+    const asset = await readBundledTopicAsset(course.id, course.version, name);
+    if (!asset) throw new Error('Bundled course image is unavailable.');
+    assets.set(name, asset);
+  }
+  return { course, authorNotes, assets };
 }

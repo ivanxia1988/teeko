@@ -8,7 +8,7 @@ const path = '/api/v1/admin/courses';
 const importId = '524aa4a1-701d-4d82-b188-f25972ddda09';
 const upload = { course: { id: 'whale-snot-drones', version: '2' }, authorNotes: 'Provenance', assets: { 'page-one.svg': '<svg/>' } };
 
-function setup() {
+function setup(enableSync = false) {
   const calls: unknown[][] = [];
   let signedIn = true;
   let failure: Error | undefined;
@@ -16,6 +16,7 @@ function setup() {
     origin,
     authenticate: async () => signedIn ? { id: 'fixture-admin' } : null,
     limit: async () => {},
+    ...(enableSync ? { sync: async (input: unknown) => {calls.push(['sync', input]); return {importId} as never;} } : {}),
     service: {
       list: async () => [],
       stage: async (payload, actor) => { calls.push(['stage', payload, actor]); if (failure) throw failure; return { importId } as never; },
@@ -26,6 +27,19 @@ function setup() {
   });
   return { handler, calls, signOut: () => { signedIn = false; }, setFailure: (value: Error) => { failure = value; } };
 }
+
+test('local admin can sync latest or an exact course version through the configured source', async () => {
+  const {handler, calls} = setup(true);
+  assert.equal((await handler(request('/sync', {courseId: 'whale-snot-drones'}))).status, 200);
+  assert.equal((await handler(request('/sync', {courseId: 'whale-snot-drones', version: '2'}))).status, 200);
+  assert.equal((await handler(request('/sync', {courseId: 'whale-snot-drones', source: 'https://other.example.test'}))).status, 400);
+  assert.equal((await handler(request('/sync', {courseId: 'whale-snot-drones'}, {origin:'https://other.example.test'}))).status, 403);
+  assert.equal((await setup().handler(request('/sync', {courseId: 'whale-snot-drones'}))).status, 404);
+  assert.deepEqual(calls, [
+    ['sync', {courseId:'whale-snot-drones',actor:'admin:fixture-admin'}],
+    ['sync', {courseId:'whale-snot-drones',version:'2',actor:'admin:fixture-admin'}],
+  ]);
+});
 
 function request(suffix = '', body?: unknown, headers: Record<string, string> = {}) {
   return new Request(`${origin}${path}${suffix}`, {

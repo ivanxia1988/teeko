@@ -85,13 +85,14 @@ function timestamp(date: string): string {
   return new Date(date).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
 }
 
-export function AdminCourses() {
+export function AdminCourses({syncEnabled = false}: {syncEnabled?: boolean}) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [selection, setSelection] = useState<string | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const [notice, setNotice] = useState('');
   const [signedOut, setSignedOut] = useState(false);
@@ -162,6 +163,18 @@ export function AdminCourses() {
     if (saved) { form.reset(); setPageIndex(0); }
   }
 
+  async function syncOnline(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = event.currentTarget.elements;
+    const courseId = (fields.namedItem('courseId') as HTMLInputElement).value.trim();
+    const version = (fields.namedItem('version') as HTMLInputElement).value.trim();
+    setSyncing(true);
+    try {
+      const saved = await mutate(() => courseRequest('/sync', changeSchema, {body: {courseId, ...(version ? {version} : {})}}), course => `v${course.version} 已同步到本机。`);
+      if (saved) setPageIndex(0);
+    } finally { if (active.current) setSyncing(false); }
+  }
+
   const selected = entries.find(entry => entry.importId === selection);
   const page = selected?.manifest.pages[pageIndex] ?? selected?.manifest.pages[0];
   function requestRelease(entry: Entry, action: ReleaseAction) {
@@ -182,13 +195,21 @@ export function AdminCourses() {
       {notice && <p className="ta-notice ta-banner" role="status">{notice}</p>}
       <section className="ta-section ta-courses-body">
         {signedOut ? <Link href={adminLogin}>重新登录后台</Link> : <>
+          {syncEnabled && <form className="ta-card ta-course-sync" onSubmit={event => { void syncOnline(event); }}>
+            <h2>同步线上教材</h2>
+            <fieldset disabled={busy || loading}>
+              <label>课程 ID<input name="courseId" placeholder="whale-snot-drones" maxLength={80} required /></label>
+              <label>版本（可选）<input name="version" inputMode="numeric" pattern="[1-9][0-9]*" maxLength={30} placeholder="留空同步最新版" /></label>
+              <button type="submit" className="ta-primary">{syncing ? '正在同步…' : '同步教材'}</button>
+            </fieldset>
+          </form>}
           <form className="ta-card ta-course-upload" onSubmit={event => { void upload(event); }}>
             <h2>上传教材</h2>
             <fieldset disabled={busy || loading}>
               <label>课程文件<input name="course" type="file" accept=".json,application/json" required /></label>
               <label>来源说明<input name="notes" type="file" accept=".md,.markdown,text/markdown,text/plain" required /></label>
               <label>页面素材<input name="assets" type="file" accept=".svg,.png,.jpg,.jpeg,.webp" multiple required /></label>
-              <button type="submit" className="ta-primary">{busy && !confirm ? '正在校验…' : '校验并预览'}</button>
+              <button type="submit" className="ta-primary">{busy && !syncing && !confirm ? '正在校验…' : '校验并预览'}</button>
             </fieldset>
           </form>
           <div className="ta-course-versions">

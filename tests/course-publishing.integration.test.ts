@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import { Pool } from 'pg';
 import { CoursePublishingError, CoursePublishingService } from '../lib/server/course-publishing';
+import { publishTrialCourses } from '../lib/server/course-catalog';
+import { bundledTopicContent } from '../lib/server/topic-content';
 
 const database = process.env.TEST_DATABASE_URL;
 if (database) {
@@ -86,4 +88,70 @@ test('bundled versions cannot be shadowed before the application has initialized
   await assert.rejects(service.publish(conflict.importId, 'mcp:grok'), (error: unknown) => error instanceof CoursePublishingError && error.code === 'COURSE_VERSION_CONFLICT');
   const v2 = await service.stage(upload('2', 'whale-snot-drones'), 'mcp:grok');
   assert.equal((await service.publish(v2.importId, 'mcp:grok')).version, '2');
+});
+
+test('course exports select the active release or a published version and never expose drafts', { skip: !database }, async t => {
+  const { service } = await fixture(t);
+  const body = upload('1');
+  const first = await service.stage(body, 'mcp:grok');
+  assert.equal(await service.exportPublished(body.course.id), null);
+  assert.equal(await service.exportPublished(body.course.id, '1'), null);
+  await service.publish(first.importId, 'mcp:grok');
+  const { default: sharp } = await import('sharp');
+  const png = (await sharp({ create: { width: 800, height: 600, channels: 3, background: '#d7ebe8' } }).png().toBuffer()).toString('base64');
+  const raster = upload('2');
+  raster.course.pages[0].image = raster.course.pages[0].image.replace('lesson.svg', 'lesson.png');
+  const second = await service.stage({ ...raster, assets: { 'lesson.png': png } }, 'mcp:grok');
+  await service.publish(second.importId, 'mcp:grok');
+  await service.stage(upload('3'), 'mcp:grok');
+
+  const expected = { ...body, course: first.manifest };
+  assert.deepEqual(await service.exportPublished(body.course.id, '1'), expected);
+  assert.equal(await service.exportPublished(body.course.id, '3'), null);
+  assert.deepEqual(await service.exportPublished(body.course.id), { ...raster, course: second.manifest, assets: { 'lesson.png': png } });
+  await service.activate(first.importId, 'admin:test');
+  assert.deepEqual(await service.exportPublished(body.course.id), expected);
+});
+
+test('local sync can install older versions and safely repeats without replacing immutable content', { skip: !database }, async t => {
+  const { service, pool } = await fixture(t);
+  const newer = await service.installSynced(upload('3'), 'course-sync');
+  const [first, repeated] = await Promise.all([
+    service.installSynced(upload('2'), 'course-sync'),
+    service.installSynced(upload('2'), 'course-sync'),
+  ]);
+  assert.equal(first.importId, repeated.importId);
+  assert.equal(await service.getPublishedVersion(first.courseId), '2');
+  assert(await service.getPublishedAsset(newer.courseId, '3', 'lesson.svg'));
+
+  await assert.rejects(service.installSynced({ ...upload('2'), assets: { 'lesson.svg': svg.replace('#d7ebe8', '#abcdef') } }, 'course-sync'),
+    (error: unknown) => error instanceof CoursePublishingError && error.code === 'COURSE_VERSION_CONFLICT');
+  assert.equal(await service.getPublishedVersion(first.courseId), '2');
+  assert.equal((await service.list()).length, 2);
+  await service.installSynced(upload('3'), 'course-sync');
+  assert.equal(await service.getPublishedVersion(first.courseId), '3');
+  assert.deepEqual((await pool.query('SELECT action FROM teeko_course_release_history ORDER BY id')).rows,
+    [{ action: 'publish' }, { action: 'publish' }, { action: 'activate' }]);
+});
+
+test('a bundled version can be exported and selected locally without rewriting its seeded version', { skip: !database }, async t => {
+  const { service, pool } = await fixture(t);
+  const id = 'whale-snot-drones';
+  const bundle = await service.exportPublished(id);
+  assert(bundle && typeof bundle.course === 'object');
+  assert.equal(bundle.course && 'version' in bundle.course ? bundle.course.version : null, '1');
+  assert(Object.values(bundle.assets).length > 0);
+  assert.match(bundle.authorNotes, /University of St Andrews/);
+  await publishTrialCourses(pool, (await bundledTopicContent()).courses);
+  const published = await service.installSynced(upload('2', id), 'course-sync');
+  assert.equal(await service.getPublishedVersion(id), '2');
+  assert.deepEqual(await service.exportPublished(id, '1'), bundle);
+  const before = (await pool.query('SELECT checksum,published_at FROM teeko_courses WHERE id=$1 AND version=$2', [id, '1'])).rows[0];
+  const bundled = await service.installSynced(bundle, 'course-sync');
+  assert.equal(bundled.version, '1');
+  assert.equal(await service.getPublishedVersion(id), '1');
+  assert.deepEqual((await pool.query('SELECT checksum,published_at FROM teeko_courses WHERE id=$1 AND version=$2', [id, '1'])).rows[0], before);
+  assert(await service.getPublishedAsset(published.courseId, '2', 'lesson.svg'));
+  assert.deepEqual(await service.exportPublished(id), bundle);
+  await publishTrialCourses(pool, (await bundledTopicContent()).courses);
 });

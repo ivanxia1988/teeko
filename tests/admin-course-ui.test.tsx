@@ -107,3 +107,27 @@ test('admin can switch to a prior published course and keeps the newer edition i
   assert(screen.getByRole('button', {name: /v3 · 历史版本/}));
   assert.deepEqual(writes, [`/api/v1/admin/courses/${importId}/activate`]);
 });
+
+test('a local administrator can synchronize latest or a named version from the same form', async () => {
+  const requests: [string, unknown][] = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method !== 'POST') return Response.json({ok:true,courses:[]});
+    const body = JSON.parse(String(init.body));
+    requests.push([String(input),body]);
+    const version = body.version ?? '2';
+    return Response.json({ok:true,course:{...draft,version,manifest:{...draft.manifest,version},state:'published',isCurrent:true}});
+  };
+  render(<AdminCourses syncEnabled />);
+  await waitFor(() => assert(screen.getByText('还没有上传的教材。')));
+  fireEvent.change(screen.getByLabelText('课程 ID'), {target:{value:'whale-snot-drones'}});
+  const form = screen.getByRole('button',{name:'同步教材'}).closest('form')!;
+  fireEvent.submit(form);
+  await waitFor(() => assert(screen.getByText('v2 已同步到本机。')));
+  fireEvent.change(screen.getByLabelText('版本（可选）'), {target:{value:'1'}});
+  fireEvent.submit(form);
+  await waitFor(() => assert(screen.getByText('v1 已同步到本机。')));
+  assert.deepEqual(requests, [
+    ['/api/v1/admin/courses/sync', {courseId:'whale-snot-drones'}],
+    ['/api/v1/admin/courses/sync', {courseId:'whale-snot-drones',version:'1'}],
+  ]);
+});

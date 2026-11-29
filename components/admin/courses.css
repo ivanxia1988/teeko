@@ -5,6 +5,7 @@
 .ta-courses-body{display:flex;flex-direction:column;gap:18px}
 .ta-courses .ta-card h2{font-size:18px;font-weight:600;overflow-wrap:anywhere}
 .ta-course-upload fieldset{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end;margin-top:15px}
+.ta-course-sync fieldset{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end;margin-top:15px}
 .ta-course-upload input[type=file]{padding:8px;line-height:1.3;overflow:hidden}
 .ta-course-versions{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:18px;align-items:start}
 .ta-course-list h2{margin-bottom:14px}
@@ -23,4 +24,4 @@
 .ta-course-steps details p+p{margin-top:8px}
 .ta-courses .ta-error ul{margin:4px 0 0;padding-left:18px;list-style:disc;max-height:160px;overflow:auto}
 @media(max-width:900px){.ta-course-upload fieldset{grid-template-columns:repeat(2,minmax(0,1fr))}.ta-course-versions{grid-template-columns:minmax(150px,190px) minmax(0,1fr)}}
-@media(max-width:620px){.ta-course-upload fieldset,.ta-course-versions{grid-template-columns:1fr}.ta-course-list .ta-record-list{max-height:166px}}
+@media(max-width:620px){.ta-course-upload fieldset,.ta-course-sync fieldset,.ta-course-versions{grid-template-columns:1fr}.ta-course-list .ta-record-list{max-height:166px}}

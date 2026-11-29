@@ -8,7 +8,7 @@ function bodyTooLarge() {
   return new CourseRequestError('BODY_TOO_LARGE', 413, '课程包请求超出大小限制。');
 }
 
-export async function readCourseRequestJson(request: Request, maxBytes = COURSE_REQUEST_MAX_BYTES): Promise<unknown> {
+export async function readCourseRequestJson(request: Pick<Request, 'headers' | 'body'>, maxBytes = COURSE_REQUEST_MAX_BYTES): Promise<unknown> {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new CourseRequestError('CONTENT_TYPE', 415, '请使用 JSON 请求。');
   }
