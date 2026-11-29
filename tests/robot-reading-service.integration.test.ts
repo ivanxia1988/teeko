@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
-import {ClassroomService} from '../lib/server/classroom-service';
+import {ClassroomService,DEFAULT_CLASSROOM_PREFERENCES} from '../lib/server/classroom-service';
 import {PICNIC_COURSE,publishTrialCourses} from '../lib/server/course-catalog';
 import {captureClassroomToolState} from '../lib/classroom-tool-state';
 import {validateClassroomToolRequest,validateClassroomToolResult} from '../lib/domain/classroom-tool';
@@ -20,19 +20,20 @@ const course:PublishedCourse={
  {id:'reading-chat',kind:'listen',pageId:'picnic-table',targetId:null,english:'What else would you like to discuss?',chinese:'继续交流',hint:'Choose your own topic.',expected:null,reading:{phase:'chat',passage:'',goal:'Continue the learner topic.',teacherNotes:'Never end automatically.',followUp:'What interests you?'}}],
 };
 const correct={decision:'correct' as const,confidence:'high' as const,reason:'The learner expressed a relevant idea.',suggestedResponse:'Let us explore your idea.',nextAction:'acknowledge' as const};
-async function fixture(t:TestContext,assess?:TeacherAssessment,limits:{maxSeconds?:number;dailySeconds?:number}={}){
+async function fixture(t:TestContext,assess?:TeacherAssessment,limits:{maxSeconds?:number;dailySeconds?:number}={},published=course){
  const admin=new Pool({connectionString:database}),schema=`robot_reading_test_${randomUUID().replaceAll('-','')}`;
  await admin.query(`CREATE SCHEMA ${schema}`);const pool=new Pool({connectionString:database,options:`-c search_path=${schema},public`,max:8});
  t.after(async()=>{await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
  for(const name of ['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0006_classroom_journal.sql','0007_classroom_notes.sql'])await pool.query(await readFile(new URL(`../db/migrations/${name}`,import.meta.url),'utf8'));
- await publishTrialCourses(pool);await pool.query('INSERT INTO teeko_courses(id,version,manifest,checksum) VALUES($1,$2,$3,$4)',[course.id,course.version,JSON.stringify(course),'synthetic-reading-fixture']);
+ await publishTrialCourses(pool);await pool.query('INSERT INTO teeko_courses(id,version,manifest,checksum) VALUES($1,$2,$3,$4)',[published.id,published.version,JSON.stringify(published),'synthetic-reading-fixture']);
  const owner=randomUUID();await pool.query("INSERT INTO teeko_accounts(id,email,password_hash,consent_version,consented_at,created_at)VALUES($1,$2,'synthetic','v1',now(),now())",[owner,`${owner}@example.test`]);
  await pool.query("INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at)VALUES($1,'Synthetic','12–13','sentences',now())",[owner]);
- const now=()=>new Date('2026-11-15T02:00:00Z'),service=new ClassroomService(pool,{now,assess,...limits});
- return{pool,owner,service,now};
+ const bundledVersions=published.topic?new Map([[published.id,published.version]]):undefined;
+ const now=()=>new Date('2026-11-15T02:00:00Z'),service=new ClassroomService(pool,{now,assess,...limits,bundledVersions});
+ return{pool,owner,service,now,published};
 }
-async function active(f:Awaited<ReturnType<typeof fixture>>,index=0){
- const created=await f.service.create(f.owner,course.id);await f.pool.query('UPDATE teeko_classrooms SET teacher_config=$2,step_index=$3 WHERE id=$1',[created.id,JSON.stringify(teacherConfig),index]);
+async function active(f:Awaited<ReturnType<typeof fixture>>,index=0,provider=DEFAULT_CLASSROOM_PREFERENCES.provider){
+ const created=await f.service.create(f.owner,f.published.id,{...DEFAULT_CLASSROOM_PREFERENCES,provider});await f.pool.query('UPDATE teeko_classrooms SET teacher_config=$2,step_index=$3 WHERE id=$1',[created.id,JSON.stringify(teacherConfig),index]);
  const lease=await f.service.claim(f.owner,created.id);return{...lease,id:created.id,key:`${created.id}:${lease.epoch}:${index}`};
 }
 function delegate(snapshot:ClassroomSnapshot,itemId:string){
@@ -100,6 +101,42 @@ test('explicit spoken reading navigation uses unassessed browsing and leaves the
  for(const [index,text]of ['Next.','下一段','继续读','Skip.'].entries())assert.equal(await f.service.receiveTranscript(f.owner,c.id,c.epoch,c.ownerToken,{role:'child',final:true,text,itemId:`chat-navigation-${index}`,contextKey:`${c.id}:${c.epoch}:2`}),undefined);
  state=await f.service.get(f.owner,c.id);assert.equal(state.status,'active');assert.equal(state.stepIndex,2);assert.equal(state.outcomes.length,2);
  const chatRequest=delegate(state,'chat-navigation-3');const chatResult=await f.service.tool(f.owner,c.id,c.epoch,c.ownerToken,'delegate',chatRequest.command.arguments,undefined,{actor:'teacher',callId:chatRequest.callId,request:chatRequest});assert.equal(chatResult.output.status,'conversation');assert.equal(chatResult.snapshot.stepIndex,2);assert(!chatResult.execution);
+});
+test('GPT Live turns the physical page of an arbitrary bundled topic and preserves the last-page recap',{skip:!database},async t=>{
+ const page=course.pages[0];
+ const [first,second]=course.steps;
+ const topic:PublishedCourse={
+  ...course,id:'bundled-pagination-fixture',topic:{category:'science',difficulty:'starter'},
+  pages:[{...page,id:'page-a'},{...page,id:'page-b'}],
+  steps:[{...first,id:'first-a',pageId:'page-a',targetId:'apple'},{...second,id:'second-a',pageId:'page-a'},
+   {...first,id:'first-b',pageId:'page-b',targetId:'apple'},{...second,id:'recap',pageId:'page-b'}],
+ };
+ const f=await fixture(t,undefined,{},topic),c=await active(f,0,'openai');
+ const say=(text:string,itemId:string,index:number,token=c.ownerToken,authorize?:()=>Promise<boolean>)=>
+  f.service.receiveTranscript(f.owner,c.id,c.epoch,token,{role:'child',final:true,text,itemId,contextKey:`${c.id}:${c.epoch}:${index}`},authorize);
+ assert.equal(await say('Next page.','wrong-owner',0,'not-the-owner'),undefined);
+ assert.equal(await say('Next page.','revoked-input',0,c.ownerToken,async()=>false),undefined);
+ await f.service.transcript(f.owner,c.id,c.epoch,c.ownerToken,{role:'child',final:true,text:'It can swim.',itemId:'story-id',contextKey:c.key});
+ assert.equal(await say('Next page.','story-id',0),undefined);
+ const text='Can we go to the next page?';
+ await f.service.transcript(f.owner,c.id,c.epoch,c.ownerToken,{role:'child',final:true,text,itemId:'turn-page',contextKey:c.key});
+ assert.equal(await say(text,'turn-page',0),'navigation');
+ assert.equal(await say(text,'turn-page',0),undefined);
+ let state=await f.service.get(f.owner,c.id);
+ assert.equal(state.stepIndex,2);
+ assert.deepEqual(state.outcomes,[{stepId:'first-a',status:'unassessed'},{stepId:'second-a',status:'unassessed'}]);
+ assert.deepEqual(c.snapshot.teacherObjectIds,[]);
+ assert.deepEqual(state.teacherObjectIds,[]);
+ assert.equal(await say('下一页。','no-next-page',2),undefined);
+ assert.equal((await f.service.get(f.owner,c.id)).stepIndex,2);
+ assert.equal(await say('Next.','next-activity',2),'navigation');
+ assert.equal(await say('下一页。','keep-recap-open',3),undefined);
+ state=await f.service.get(f.owner,c.id);
+ assert.equal(state.stepIndex,3);
+ assert.equal(state.status,'active');
+ assert.equal(state.outcomes.length,3);
+ const confirmed=await f.pool.query("SELECT name,details->>'action' AS action FROM teeko_classroom_journal WHERE classroom_id=$1 AND kind='interaction' AND status='confirmed' ORDER BY id",[c.id]);
+ assert.deepEqual(confirmed.rows,[{name:'next',action:'next_page'},{name:'next',action:'next'}]);
 });
 test('reading fails closed on absent semantic judgment and complete passage recital',{skip:!database},async t=>{
  for(const mode of ['missing','recital'] as const){let count=0;const f=await fixture(t,mode==='missing'?undefined:async()=>{count++;return correct;}),c=await active(f);

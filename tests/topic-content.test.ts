@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { PublishedCourse } from '../lib/classroom-contract';
-import { loadTopicContent } from '../lib/server/topic-content';
+import { loadTopicContent, mergePublishedTopicCards } from '../lib/server/topic-content';
 
 const example = new URL('../courses/drafts/paper-glider/1/', import.meta.url);
 type Draft = PublishedCourse & { topic?: { category: 'science' | 'life'; difficulty: 'starter' | 'intermediate' } };
@@ -66,6 +66,23 @@ test('rejects collisions, invalid references, and symlinked package directories'
 
   await symlink(example, join(root, 'paper-glider', '1'), 'dir');
   await assert.rejects(loadTopicContent(root), /directory|symbolic/i);
+});
+
+test('a live publication replaces the bundled card in the catalog and adds new courses', async t => {
+  const { root, drafts } = await fixture(t);
+  await coursePackage(root, 'paper-glider', '1');
+  await coursePackage(drafts, 'paper-glider', '2');
+  await coursePackage(drafts, 'whale-lesson', '1');
+  const bundled = await loadTopicContent(root);
+  const live = await loadTopicContent(drafts);
+
+  const cards = mergePublishedTopicCards(bundled.cards, live.courses);
+  assert.deepEqual(cards.map(card => [card.id, card.title]), [
+    ['paper-glider', 'Paper glider 2'],
+    ['whale-lesson', 'Paper glider 1'],
+  ]);
+  assert.match(cards[0].coverImage, /\/paper-glider\/2\//);
+  assert.equal(bundled.cards[0].title, 'Paper glider 1');
 });
 
 test('rejects active or external SVG features inside a published package', async t => {

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620">
+  <title>A sample from whale spray</title>
+  <desc>An orange drone carries a shallow dish that catches droplets from whale spray.</desc>
+  <rect width="900" height="620" rx="28" fill="#fdf5e7"/>
+  <text x="50" y="83" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="48" font-weight="bold">A sample from whale spray</text>
+  <rect x="549" y="137" width="302" height="283" rx="26" fill="#e8f2f4"/>
+  <g transform="translate(700 268)">
+    <path d="M-105 -35 Q-50 -73 -28 -29 M27 -15 Q67 -48 106 -10" fill="none" stroke="#9dc7d5" stroke-width="4" stroke-linecap="round"/>
+    <ellipse cx="-88" cy="-78" rx="46" ry="8" fill="#809bab" stroke="#334c60" stroke-width="4"/>
+    <ellipse cx="88" cy="-78" rx="46" ry="8" fill="#809bab" stroke="#334c60" stroke-width="4"/>
+    <path d="M-88 -72 L-44 -47 M88 -72 L44 -47 M-21 -32 L-33 33 M21 -32 L33 33" fill="none" stroke="#334c60" stroke-width="5" stroke-linecap="round"/>
+    <rect x="-51" y="-58" width="102" height="33" rx="12" fill="#ed8745" stroke="#334c60" stroke-width="4"/>
+    <path d="M-54 38 Q-51 64 0 64 Q51 64 54 38Z" fill="#c3e0e9" stroke="#334c60" stroke-width="4"/>
+    <ellipse cy="38" rx="54" ry="13" fill="#f8fcfe" stroke="#334c60" stroke-width="4"/>
+    <path d="M0 9 Q-8 20 -8 25 Q-8 35 0 35 Q8 35 8 25 Q8 20 0 9Z" fill="#5aa3c9"/>
+    <circle cx="-25" cy="20" r="5" fill="#5aa3c9"/>
+    <circle cx="22" cy="15" r="4" fill="#5aa3c9"/>
+  </g>
+  <g fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="27">
+    <text x="50" y="169">Scientists flew a drone</text>
+    <text x="50" y="207">through whale spray.</text>
+    <text x="50" y="276">The drone collected a <tspan fill="#b34a1e" font-weight="bold">sample</tspan></text>
+    <text x="50" y="310">of whale spray.</text>
+    <text x="50" y="368">The sample held whale DNA.</text>
+  </g>
+  <path d="M50 445 H850" fill="none" stroke="#b9d5dc" stroke-width="2"/>
+  <text x="50" y="510" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="31" font-weight="bold">Whales search for food together.</text>
+  <text x="50" y="556" fill="#b34a1e" font-family="Helvetica, Arial, sans-serif" font-size="31" font-weight="bold">Are they family, friends, or both?</text>
+</svg>

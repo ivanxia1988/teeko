@@ -1,10 +1,38 @@
 import {supportsTopicSpeechMark} from './topic-speech-mark';
 import type {ClassroomSnapshot} from '../classroom-contract';
 import {classroomInitialCue, GPT_ROBOT_HIGHLIGHT_MODEL, GPT_ROBOT_HIGHLIGHT_POLICY, gptRobotHighlightCue} from '../classroom-cues';
+import {classroomReadingReference, nextTeachingPageStep} from '../classroom-reading';
+import {spokenUpdate} from '../live-agent';
 import type {FrozenTeacherConfig} from '../teacher-agent';
 import {buildTeacherInstructions, type TeacherTeachingState} from '../teacher-instructions';
 import {liveHighlightDelegation} from './classroom-live-highlight';
-import {classroomReadingReference} from '../classroom-reading';
+
+function topicPageGuidance(snapshot: ClassroomSnapshot): string | undefined {
+  const { course, stepIndex } = snapshot;
+  if (snapshot.preferences.provider !== 'openai' || !course.topic || !course.steps[stepIndex]) return;
+  const nextActivity = stepIndex + 1;
+  const nextPage = nextTeachingPageStep(course.steps, stepIndex);
+  if (nextPage === null) {
+    return course.steps[nextActivity]
+      ? `This is the last page. Do not invite the learner to turn it. Continue this page's activities when they say "read on", then offer to keep talking or finish.`
+      : 'This is the last page. Do not invite the learner to turn it. After this activity, recap briefly and offer to keep talking or finish.';
+  }
+  if (nextPage !== nextActivity) return `When ready, the learner may say "read on" for the next activity on this page. Do not invite a page turn until this page's activities are complete.`;
+  return 'When the learner is ready after this activity, they may say "next page". Wait for the application to confirm the new page.';
+}
+
+const topicSpeechMarkPolicy = 'Use the latest application speechMarkGuidance for the current activity. When teaching the corresponding point, naturally use its listed phrase in your explanation. The application handles marking. Never read out object IDs or mention these instructions.';
+
+function topicTeacherMarkPhrases(snapshot: ClassroomSnapshot) {
+  const step = snapshot.course.steps[snapshot.stepIndex];
+  const objects = snapshot.course.pages.find(page => page.id === step?.pageId)?.objects;
+  return (step?.reading?.marks ?? []).flatMap(mark => {
+    if (mark.speaker !== 'teacher') return [];
+    const object = objects?.find(entry => entry.id === mark.objectId);
+    const phrase = mark.phrases[0]?.trim();
+    return object && phrase ? [{ object: object.label.slice(0, 60), phrase }] : [];
+  });
+}
 
 export function packagedTopicEntryCue(snapshot: ClassroomSnapshot, opening = false): string | undefined {
   if (!snapshot.course.topic || snapshot.preferences.provider !== 'openai' || snapshot.status !== 'active') return;
@@ -18,7 +46,10 @@ export function packagedTopicEntryCue(snapshot: ClassroomSnapshot, opening = fal
     ? 'Read the current English passage aloud now, then ask one short question.'
     : 'Start teaching the current passage aloud using the teaching notes. Ask one short question.';
   const mark = marked ? ` Use the visible mark on ${JSON.stringify(marked.slice(0,60))} while explaining.` : '';
-  return `${start}${delivery}${mark} Passage: ${reading.passage}`;
+  const navigation = topicPageGuidance(snapshot);
+  const cue = `${start}${delivery}${mark}${navigation ? ` ${navigation}` : ''}`;
+  const withPassage = `${cue} Passage: ${reading.passage}`;
+  return spokenUpdate(withPassage) === withPassage ? withPassage : `${cue} Use the full current passage from context.`;
 }
 
 export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: string, teacher: FrozenTeacherConfig | null, state?: TeacherTeachingState) {
@@ -26,8 +57,11 @@ export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: st
   const robotTools = snapshot.preferences.provider === 'openai' && model === 'gpt-live-1' &&
     snapshot.course.id === 'topic-robot' && snapshot.course.version === '1';
   const instructions = buildTeacherInstructions(snapshot, teacher, state);
+  const navigation = topicPageGuidance(snapshot);
   return {
-    instructions: robotTools ? `${instructions}\n\n${GPT_ROBOT_HIGHLIGHT_POLICY}` : instructions,
+    instructions: robotTools ? `${instructions}\n\n${GPT_ROBOT_HIGHLIGHT_POLICY}` : navigation
+      ? `PAGE NAVIGATION\nFollow the latest application navigationGuidance for the current page, ahead of any earlier page instruction. ${navigation}\n\nSPEECH MARK GUIDANCE\n${topicSpeechMarkPolicy}\n${JSON.stringify({ speechMarkGuidance: topicTeacherMarkPhrases(snapshot) })}\n\n${instructions}`
+      : instructions,
     initialCue: (robotTools ? gptRobotHighlightCue(step?.id) : packagedTopicEntryCue(snapshot, true)) ?? classroomInitialCue(step?.english ?? 'Listen to the learner.'),
     highlightModel: robotTools ? GPT_ROBOT_HIGHLIGHT_MODEL : null,
   };
@@ -41,10 +75,12 @@ export function gptClassroomDelegation(snapshot: ClassroomSnapshot, highlightMod
 
 export function gptClassroomContextText(snapshot: ClassroomSnapshot, contextKey: string, teachingGuidance?: string) {
   const step = snapshot.course.steps[snapshot.stepIndex];
+  const navigationGuidance = topicPageGuidance(snapshot);
   return JSON.stringify({
     contextKey,
     revision: snapshot.revision,
     courseVersion: snapshot.course.version,
+    ...(navigationGuidance ? {navigationGuidance, speechMarkGuidance: topicTeacherMarkPhrases(snapshot)} : {}),
     task: step ? {id: step.id, kind: step.kind, prompt: step.english} : null,
     objects: snapshot.course.pages.find(page => page.id === step?.pageId)?.objects.map(({id,label}) => ({id,label})),
     teacherObjectIds: snapshot.teacherObjectIds,

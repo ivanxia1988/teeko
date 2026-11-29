@@ -9,6 +9,7 @@ import { getClassroomService } from '../../../lib/server/classroom-runtime';
 import { readRuntimeEnv } from '../../../lib/server/runtime-env';
 import { bundledTopicContent } from '../../../lib/server/topic-content';
 import { loadTopicPromptPreview } from '../../../lib/server/topic-prompt-preview';
+import { CoursePublishingService } from '../../../lib/server/course-publishing';
 
 async function previewForOperator(topicId: string) {
   const allowed = (readRuntimeEnv('DIAGNOSTIC_ENTRY_ACCOUNT_IDS') ?? '').split(',').map(id => id.trim()).filter(Boolean);
@@ -21,10 +22,11 @@ async function previewForOperator(topicId: string) {
     if (!account) return;
     return await loadTopicPromptPreview(topicId, account.id, allowed, async id => {
       const builtIn = isTopicCourseId(id);
-      const version = builtIn ? null : (await bundledTopicContent()).courses.findLast(course => course.id === id)?.version ?? null;
+      const pool = getAccountPool(readRuntimeEnv('DATABASE_URL'));
+      const current = builtIn ? null : await new CoursePublishingService(pool).getPublishedVersion(id);
+      const version = builtIn ? null : current ?? (await bundledTopicContent()).courses.findLast(course => course.id === id)?.version ?? null;
       if (!builtIn && version === null) return null;
       await getClassroomService();
-      const pool = getAccountPool(readRuntimeEnv('DATABASE_URL'));
       const { rows } = await pool.query<{manifest: PublishedCourse}>(
         'SELECT manifest FROM teeko_courses WHERE id=$1 AND ($2::text IS NULL OR version=$2) ORDER BY published_at DESC LIMIT 1', [id, version],
       );

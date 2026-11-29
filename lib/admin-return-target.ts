@@ -3,6 +3,7 @@ import {z} from 'zod';
 const prefix='/admin/diagnostics?',identifier=z.string().uuid(),decimal=/^(?:0|[1-9]\d{0,18})$/;
 /** Accept a literal local route only; encoded paths and redirect parameters are never decoded into trust. */
 export function safeAdminReturnTarget(value:unknown):string{
+ if(value==='/admin/courses')return value;
  if(typeof value!=='string'||value.length>200||!value.startsWith(prefix)||/[%#\\\s]/.test(value))return '/admin';
  const query=value.slice(prefix.length),parts=query.split('&');
  if(!parts.every(part=>/^(?:classroomId|eventId)=[A-Za-z0-9-]+$/.test(part)))return '/admin';

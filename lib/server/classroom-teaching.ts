@@ -16,6 +16,9 @@ export function readingNavigation(text:string):'next'|'skip'|null{
  if(/^(?:please )?next(?: one| question| page| paragraph| part| section)?(?: please)?$/.test(input)||/^(?:(?:let s|can we|could we) )?(?:read|go to|move to|continue to|continue with) (?:the )?next (?:page|paragraph|part|section)(?: please)?$/.test(input)||/^(?:(?:let s|can we) )?(?:continue reading|read on)(?: please)?$/.test(input)||/^(?:请)?(?:下一段|下一页|下一个|继续读|继续阅读|读下一段|读下一页)(?:吧|好吗|可以吗)?$/.test(input))return 'next';
  return classroomControl(text)==='skip'?'skip':null;
 }
+export function spokenReadingPageTurn(text:string):boolean{
+ return readingNavigation(text)==='next'&&/\bpage\b|下一页/.test(normalizeClassroomSpeech(text));
+}
 const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const plural=(word:string)=>word.endsWith('y')?`${escape(word.slice(0,-1))}(?:y|ies)`:`${escape(word)}s?`;
 

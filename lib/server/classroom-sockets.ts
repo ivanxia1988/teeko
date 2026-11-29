@@ -1,4 +1,4 @@
-import {TopicSpeechMark,supportsTopicSpeechMark} from './topic-speech-mark';
+import {TopicSpeechMark,supportsTopicSpeechMark,type TopicMarkCue} from './topic-speech-mark';
 import {classroomAdvanceCue, CLASSROOM_SILENCE_CUE, gptRobotHighlightCue} from '../classroom-cues';
 import {buildLiveHighlightResponsesInstructions, liveHighlightTarget, LiveHighlightResponses} from './classroom-live-highlight';
 import {gptClassroomContextText, gptClassroomDelegation, packagedTopicEntryCue} from './classroom-voice-prompt';
@@ -65,8 +65,6 @@ export type VoiceLease = {
     afterPlayback(snapshot:ClassroomSnapshot):Promise<string|undefined>;
   };
   pageEntryCue?:(snapshot:ClassroomSnapshot)=>string|undefined;
-  /** Controlled synthetic phrase boundaries only until real Live ordering is verified. */
-  topicPhraseMarkExperiment?:true;
   gptRobotHighlight?: {
     model: string;
     apply(scope:ClassroomSnapshot, callId:string, objectId:string, isCurrent:()=>boolean):Promise<boolean>;
@@ -82,10 +80,15 @@ export type VoiceLease = {
 export type ClassroomVoiceConfig = {
   key: string; model: string; voice: string; workspaceId?: string; region?: string; childDataReady?: boolean;
 };
+export type ClassroomInputFilter = {
+  process(pcm: Buffer): Buffer;
+  close(): void;
+};
 export type ClassroomSocketOptions = {
   origin: string;
   open(request: Request, id: string): Promise<VoiceLease>;
   config?: (provider: VoiceLease['provider']) => ClassroomVoiceConfig;
+  createInputFilter?: (lease: VoiceLease) => ClassroomInputFilter | undefined;
   connect?: (url: string, headers: Record<string, string>, lease:VoiceLease) => WebSocket;
   sessionCookieName?:'teeko_session'|'teeko_lab';
   allowUpgrade?:(request:IncomingMessage)=>boolean;
@@ -144,6 +147,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
   const wss = new WebSocketServer({ noServer: true, maxPayload: CLASSROOM_VISION_MAX_BASE64+4096, perMessageDeflate: false });
   const connections = new Set<() => Promise<void>>();
   let closing = false, pending = 0;
+  const isWhalePreview = (lease: VoiceLease) => lease.provider === 'openai' &&
+    lease.snapshot.course.id === 'whale-snot-drones' && !lease.labCompletedSpeech && options.sessionCookieName !== 'teeko_lab';
   const upgrade = async (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on('error', () => {});
     const url = new URL(request.url ?? '/', options.origin), match = pathPattern.exec(url.pathname);
@@ -167,7 +172,21 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         ? qwenEndpoint({ workspaceId: config.workspaceId ?? '', model: config.model, region: config.region as QwenRegion, transport: 'websocket' })
         : lease.provider==='grok'?grokEndpoint(config.model): 'wss://api.openai.com/v1/live/sessions';
       const captured = lease;
-      wss.handleUpgrade(request, socket, head, client => ownConnection(client, captured, config, endpoint));
+      let inputFilter: ClassroomInputFilter | undefined, filterInitFailed = false;
+      try {
+        if (isWhalePreview(captured)) inputFilter = options.createInputFilter?.(captured);
+      } catch {
+        filterInitFailed = true;
+      }
+      let transferred = false;
+      try {
+        wss.handleUpgrade(request, socket, head, client => {
+          ownConnection(client, captured, config, endpoint, inputFilter, filterInitFailed);
+          transferred = true;
+        });
+      } finally {
+        if (!transferred) closeFilter(inputFilter);
+      }
     } catch (error) {
       cancelled = true;
       if (lease) await lease.closed().catch(() => {});
@@ -176,7 +195,12 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     } finally { pending--; }
   };
 
-  function ownConnection(client: WebSocket, lease: VoiceLease, config: ClassroomVoiceConfig, endpoint: string) {
+  function closeFilter(filter: ClassroomInputFilter | undefined) {
+    try { filter?.close(); } catch { /* Cleanup must not affect connection shutdown. */ }
+  }
+
+  function ownConnection(client: WebSocket, lease: VoiceLease, config: ClassroomVoiceConfig, endpoint: string, inputFilter?: ClassroomInputFilter, filterInitFailed = false) {
+    const filterTrial = inputFilter !== undefined;
     let upstream: WebSocket | undefined, ready = false, stopped = false, finalized = false, persistingStart = false, revision = lease.snapshot.revision;
     let refreshQueued = false,explicitNavigationPending=false, refreshPromise: Promise<void> | undefined, unsubscribeRefresh: () => void = () => {};
     let stepIndex = lease.snapshot.stepIndex, feedbackId = lease.snapshot.feedback?.id, counter = 0, frames = 0, windowStart = Date.now(), messages = 0, diagnosticReports=0,latencyReports=0,lastTextAt = 0, toolsPending = 0;
@@ -234,6 +258,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let gptAdvance:GptAdvance|null=null,gptAdvanceTimer:ReturnType<typeof setTimeout>|undefined;
     let gptFirstAudioTimer:ReturnType<typeof setTimeout>|undefined;
     type GptOutputGate={ackId?:string;acknowledged:boolean;lastOutputAt:number;quietMs:number;deadline:ReturnType<typeof setTimeout>;reportedReasons?:Set<GptAudioGateHoldReason>};
+    const tracePlaybackHold = isWhalePreview(lease);
+    let playbackHold: { reason: GptAudioGateHoldReason; startedAt: number; contextKey: string } | undefined;
     let gptOutputGate: GptOutputGate | undefined;
     let gptPoint:{id:string;cue:string;context:ClassroomToolRequest['context'];activity:number;inputSequence:number;expiresAtMs:number}|null=null;
     type LabSpeech={itemId:string;reply?:{text:string;span?:DiagnosticSpan}};
@@ -307,8 +333,16 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       diagnostic.bind('input',itemId,span);if(source==='typed')diagnostic.mark(span,'input_received');diagnostic.mark(span,'input_final');if(source==='speech')latency.mark(span,'input_final');return span;
     }
     function diagnosticResponse(event:Record<string,unknown>){const id=event.response_id;return typeof id==='string'?diagnostic.lookup('response',id):diagnosticReply;}
-    let topicStreamId=randomUUID(),topicSentSamples=0;
-    let topicSpeechMark=lease.topicPhraseMarkExperiment===true&&supportsTopicSpeechMark(latestSnapshot)?new TopicSpeechMark(latestSnapshot,topicStreamId,cue=>toClient(cue)):null;
+    let topicStreamId=randomUUID(),topicSentSamples=0,topicProviderTranscriptEnd=-1;
+    const topicMarkReceipts=new Map<string,TopicMarkCue>();
+    const newTopicMarker=(snapshot:ClassroomSnapshot)=>lease.provider==='openai'&&supportsTopicSpeechMark(snapshot)?new TopicSpeechMark(snapshot,topicStreamId,cue=>{
+      if(toClient(cue))topicMarkReceipts.set(cue.objectId,cue);
+    },topicProviderTranscriptEnd):null;
+    let topicSpeechMark=newTopicMarker(latestSnapshot);
+    function resetTopicMarker(snapshot:ClassroomSnapshot){
+      topicStreamId=randomUUID();topicSentSamples=0;topicMarkReceipts.clear();
+      topicSpeechMark=newTopicMarker(snapshot);
+    }
     function enqueueOutput(audio:string,span:DiagnosticSpan|undefined){
       diagnostic.mark(span,'audio_first_received',!protocol?{state:'unbound_stream'}:{});
       const pcm=Buffer.from(audio,'base64');if(pcm.length%2===0&&pcmHasVoice(pcm))latency.mark(span,'audio_first_received');
@@ -499,6 +533,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     };
     const stop = (code?: ClassroomVoiceErrorCode) => {
       if (closePromise) return closePromise;
+      closeFilter(inputFilter); inputFilter = undefined;
       if(requestRecovery){clearTimeout(requestRecovery.deadline);if(requestRecovery.poll)clearTimeout(requestRecovery.poll);const reason=requestRecovery.failure;requestRecovery=null;if(code)recoveryJournal('failed',reason?`request_recovery_${reason}`:code);}
       unsubscribeRefresh();audioDiagnostics.close();
       cancelRobotHighlight();robotHighlight?.close();
@@ -532,12 +567,26 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     const fail = (code: ClassroomVoiceErrorCode = 'transport_error') => { void stop(code); };
     const outputPacer = new PcmOutputPacer({ send: audio => {
       if(pcmHasVoice(Buffer.from(audio,'base64'))){if(!protocol)clearGptSpeechWait();playbackId++;audibleOutputs++;playbackConfirmedAt=-Infinity;silenceLastAudioAt=Date.now();silenceProbe=null;silence.teacherAudio(playbackId);}
-      const observed=diagnosticSendAudio(audio),audible=pcmHasVoice(Buffer.from(audio,'base64'));const latencyMeasurementId=latency.sent(observed.span,audible);if(!latencyMeasurementId)latency.unknownAudio(audible);const sent=toClient({ type: 'audio', audio, sampleRate: 24000,playbackId,diagnosticSpanId:observed.span?.spanId??null,latencyMeasurementId,...(supportsTopicSpeechMark(latestSnapshot)?{topicStreamId,topicStartSample:topicSentSamples}:{}) });topicSentSamples+=Buffer.byteLength(audio,'base64')/2;if(sent)audioDiagnostics.sent(Buffer.from(audio,'base64'));if(sent)for(const {span,bytes} of observed.touched.values()){diagnostic.audioSent(span,observed.queueMs);diagnostic.audioDrained(span,bytes);}const pointId=observed.span?pointSpans.get(observed.span.spanId):undefined;if(sent&&audible&&pointId)pointTrace(pointId,'audio_sent',undefined,observed.span);pumpVisual();queueQwenChalk();pumpQwenDeferredCue();pumpQwenChalkReference();pumpHandoff();return sent;
+      const observed=diagnosticSendAudio(audio),audible=pcmHasVoice(Buffer.from(audio,'base64'));const latencyMeasurementId=latency.sent(observed.span,audible);if(!latencyMeasurementId)latency.unknownAudio(audible);const sent=toClient({ type: 'audio', audio, sampleRate: 24000,playbackId,diagnosticSpanId:observed.span?.spanId??null,latencyMeasurementId,...(topicSpeechMark?{topicStreamId,topicStartSample:topicSentSamples}:{}) });topicSentSamples+=Buffer.byteLength(audio,'base64')/2;if(sent)audioDiagnostics.sent(Buffer.from(audio,'base64'));if(sent)for(const {span,bytes} of observed.touched.values()){diagnostic.audioSent(span,observed.queueMs);diagnostic.audioDrained(span,bytes);}const pointId=observed.span?pointSpans.get(observed.span.spanId):undefined;if(sent&&audible&&pointId)pointTrace(pointId,'audio_sent',undefined,observed.span);pumpVisual();queueQwenChalk();pumpQwenDeferredCue();pumpQwenChalkReference();pumpHandoff();return sent;
     }, onTiming:value=>audioDiagnostics.pacing(value), error: () => { fail('output_audio_failed'); } }, options.audioClock,lease.pageEntryCue?70_000:undefined);
-    const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();topicStreamId=randomUUID();topicSentSamples=0;topicSpeechMark=lease.topicPhraseMarkExperiment===true&&supportsTopicSpeechMark(latestSnapshot)?new TopicSpeechMark(latestSnapshot,topicStreamId,cue=>toClient(cue)):null;playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
+    const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();resetTopicMarker(latestSnapshot);playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
     function clearGptOutputGate() {
       if (!gptOutputGate) return;
+      tracePlaybackHoldChange(null);
       clearTimeout(gptOutputGate.deadline); gptOutputGate = undefined;
+    }
+    function tracePlaybackHoldChange(reason: GptAudioGateHoldReason | null) {
+      if (!tracePlaybackHold || !lease.journal) return;
+      const contextKey = currentKey();
+      if (playbackHold?.reason === reason && playbackHold.contextKey === contextKey) return;
+      const now = performance.now();
+      const previous = playbackHold;
+      playbackHold = reason ? { reason, startedAt: now, contextKey } : undefined;
+      if (!previous) return;
+      const durationMs = Math.min(86_400_000, Math.round(now - previous.startedAt));
+      if (durationMs <= 0) return;
+      journal({ eventKey: `playback-hold:${randomUUID()}`, kind: 'connection', actor: 'application', status: 'recorded',
+        name: 'voice_playback_held', details: { contextKey: previous.contextKey, state: previous.reason, durationMs } });
     }
     function gptOutputHoldReason(gate:GptOutputGate):GptAudioGateHoldReason|null {
       const now=Date.now();
@@ -556,7 +605,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     }
     function resumeGptOutput() {
       const gate = gptOutputGate;
-      if (stopped || !gate || gptOutputHoldReason(gate)) return;
+      if (stopped || !gate) return;
+      const reason = gptOutputHoldReason(gate);
+      tracePlaybackHoldChange(reason);
+      if (reason) return;
       clearGptOutputGate();
       const reply=labSpeech?.reply;labSpeech=undefined;
       if(reply){append('commentary',reply.text,null,reply.span);return;}
@@ -577,6 +629,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       clearPlayback();
       if (!gptOutputGate) gptOutputGate = { acknowledged: false, quietMs: 0, lastOutputAt: Date.now(), deadline: setTimeout(() => { void stop('audio_sync_timeout'); }, options.gptOutputWaitMs ?? 30000) };
       else { gptOutputGate.acknowledged = false; gptOutputGate.quietMs = 0; gptOutputGate.lastOutputAt = Date.now(); }
+      tracePlaybackHoldChange(gptOutputHoldReason(gptOutputGate));
     }
     function bindGptOutputAck(id: string | false) {
       if (gptOutputGate) { gptOutputGate.ackId = id || undefined; gptOutputGate.acknowledged = false; }
@@ -935,7 +988,12 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(taskChanged||visualScopeChanged)vision?.contextChanged();
       if(boardChanged)board?.contextChanged();
       instructions=cameraInstructions(instructions);
-      if(taskChanged||mediaInvalidated){topicStreamId=randomUUID();topicSentSamples=0;topicSpeechMark=lease.topicPhraseMarkExperiment===true&&supportsTopicSpeechMark(snapshot)?new TopicSpeechMark(snapshot,topicStreamId,cue=>toClient(cue)):null;}
+      if(taskChanged||mediaInvalidated){
+        // A drained handoff may still have unplayed silence in the pacer. It
+        // belongs to the old sample clock and must not shift the new marks.
+        if(drainedHandoff&&topicSpeechMark){outputPacer.clear();diagnosticClearAudio();}
+        resetTopicMarker(snapshot);
+      }
       toClient({ type: 'snapshot', classroom: snapshot });
       const step = snapshot.course.steps[snapshot.stepIndex];
       if (protocol) enqueueQwen({ type: 'context', instructions });
@@ -1319,6 +1377,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         const text = utterance, itemId = randomUUID();
         utterance = ''; voicedMs = 0; silentMs = 0;
         if(!record('child', text, true, itemId, key))return;
+        topicSpeechMark?.learnerText(text);
         const navigation=!!latestSnapshot.course.topic&&isReadingStep(latestSnapshot.course.steps[stepIndex])&&readingNavigation(text)!==null;
         completedSpeech = { contextKey: key, itemId, used: navigation };
         // The persisted transcript already applies this explicit navigation.
@@ -1368,6 +1427,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     const becomeReady = () => {
       if (ready || stopped) return;
       ready = true; clearTimeout(startup);diagnostic.mark(diagnosticSession,'session_started');
+      if (tracePlaybackHold) journal({ eventKey: `input-filter:${lease.epoch}:mode`, kind: 'connection', actor: 'application',
+        status: filterInitFailed ? 'failed' : 'recorded', name: 'voice_input_filter', details: { contextKey: currentKey(), state: inputFilter ? 'active' : 'baseline' } });
       journal({eventKey:`connection:${lease.epoch}:ready`,kind:'connection',actor:'application',status:'confirmed',name:'voice_connected',details:{contextKey:currentKey()}});
       toClient({ type: 'ready', inputSampleRate: lease.provider === 'qwen' ? 16000 : 24000, outputSampleRate: 24000 });
       toClient({ type: 'snapshot', classroom: lease.snapshot });
@@ -1716,7 +1777,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         } else if ((event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta') && bounded(event.delta, 6000)) {
           record(event.type === 'session.input_transcript.delta' ? 'child' : 'teacher', event.delta, false);
           if (event.type === 'session.output_transcript.delta') {
-            generatedTeacherText(event.delta);if(!gptOutputGate)topicSpeechMark?.textDelta(event.delta);
+            generatedTeacherText(event.delta);
+            const endMs=typeof event.end_ms==='number'&&Number.isSafeInteger(event.end_ms)&&event.end_ms>=0?event.end_ms:undefined;
+            if(!gptOutputGate)topicSpeechMark?.textDelta(event.delta,endMs);
+            if(endMs!==undefined)topicProviderTranscriptEnd=Math.max(topicProviderTranscriptEnd,endMs);
             if(!gptOutputGate&&gptChalk?.acknowledged&&chalkProofValid(gptChalk.proof)){
               if(gptChalk.transcript.length+event.delta.length>1000)invalidateChalkSpeech();
               else{gptChalk.transcript+=event.delta;gptChalk.proof.textSeen=spokenChalkReference(gptChalk.transcript,gptChalk.candidate.text);queueGptChalk();}
@@ -1934,6 +1998,16 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         if(!Number.isSafeInteger(event.playbackId)||event.playbackId!==playbackId||event.running!==true||event.audiblePending!==false){playbackProbe=null;pumpVisual();return;}
         playbackProbe=null;playbackConfirmedAt=Date.now();pumpHandoff();pumpVisual();pumpQwenDeferredCue();pumpQwenChalkReference();return;
       }
+      if(event?.type==='topic.mark.played'){
+        if(!ready||stopped||typeof event.objectId!=='string')return;
+        const cue=topicMarkReceipts.get(event.objectId);
+        if(!cue||event.contextKey!==cue.contextKey||cue.contextKey!==currentKey()||
+           event.streamId!==cue.streamId||event.sample!==cue.sample||cue.sample>topicSentSamples)return;
+        topicMarkReceipts.delete(cue.objectId);
+        journal({eventKey:`topic-mark:${randomUUID()}`,kind:'visual',actor:'application',status:'recorded',name:'topic_mark_playback',
+          details:{contextKey:cue.contextKey,state:'audio_position_reached',source:'client',objectIds:[cue.objectId]}});
+        return;
+      }
       if(event&&typeof event.type==='string'&&event.type.startsWith('chalk.')){if(ready)chalk.receive(event);return;}
       if(event?.type==='interaction.point'){void receivePoint(event);return;}
       if(labVisual&&event&&typeof event.type==='string'&&event.type.startsWith('lab.visual.')){
@@ -1966,11 +2040,26 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         const pcm=Buffer.from(event.audio,'base64');
         if(pcm.length!==expected){fail('invalid_audio');return;}
         const rms=pcmRms(pcm);
-        const learnerSpeech=!protocol&&lease.labCompletedSpeech?pcmHasLabSpeech(pcm,rms):rms>=.015;
-        latency.audio(event,learnerSpeech,{sampleCount:expected/2,sampleRate:lease.provider==='qwen'?16000:24000});
+        const captureSpeech=!protocol&&lease.labCompletedSpeech?pcmHasLabSpeech(pcm,rms):rms>=.015;
+        let learnerSpeech=captureSpeech, audio=event.audio;
+        if (inputFilter) {
+          try {
+            const filtered = inputFilter.process(pcm);
+            if (filtered.length !== expected) throw new Error('Invalid filtered frame.');
+            learnerSpeech = pcmRms(filtered) >= .015;
+            audio = filtered.toString('base64');
+          } catch {
+            closeFilter(inputFilter); inputFilter = undefined;
+            journal({ eventKey: `input-filter:${lease.epoch}:fallback`, kind: 'connection', actor: 'application',
+              status: 'failed', name: 'voice_input_filter', details: { contextKey: currentKey(), state: 'baseline' } });
+          }
+        }
+        // Raw browser turn boundaries cannot verify filtered speech. The trial
+        // instead measures playback holds directly in the socket owner.
+        if (!filterTrial) latency.audio(event,captureSpeech,{sampleCount:expected/2,sampleRate:lease.provider==='qwen'?16000:24000});
         observePcm(learnerSpeech);
-        if (protocol) {const firstAudio=!audioStarted;enqueueQwen({ type: 'audio', audio: event.audio });audioStarted=true;if(firstAudio)labVisual?.flush();}
-        else if (!send(upstream, { type: 'session.input_audio.append', audio: event.audio })) fail();
+        if (protocol) {const firstAudio=!audioStarted;enqueueQwen({ type: 'audio', audio });audioStarted=true;if(firstAudio)labVisual?.flush();}
+        else if (!send(upstream, { type: 'session.input_audio.append', audio })) fail();
       } else if (event.type === 'text') {
         if (!bounded(event.text, 1000) || Date.now() - lastTextAt < 500) { fail(); return; }
         cancelRobotHighlight();

@@ -97,7 +97,14 @@
         "passage": "Try two flights. Change one fold and see what happens.",
         "goal": "Suggest one change and one observation.",
         "teacherNotes": "Point to flight-path while explaining the two trials. Treat flight differences as things to observe. If interrupted, answer first and return to the comparison.",
-        "followUp": "What would you look for on the second flight?"
+        "followUp": "What would you look for on the second flight?",
+        "marks": [
+          {
+            "objectId": "flight-path",
+            "speaker": "teacher",
+            "phrases": ["try two flights", "change one fold", "flight path"]
+          }
+        ]
       }
     },
     {

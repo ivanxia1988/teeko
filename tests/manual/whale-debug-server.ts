@@ -254,7 +254,7 @@ const owner=attachClassroomSockets(app,{
   const prompt=buildClassroomVoicePrompt(current,config.model,null);
   const instructions=live?prompt.instructions:'Synthetic adult test. Explain only the supplied current page.';
   return {
-   id,epoch:1,provider:'openai',topicPhraseMarkExperiment:true,snapshot:current,instructions,
+   id,epoch:1,provider:'openai',snapshot:current,instructions,
    initialCue:prompt.initialCue,...(live?{}:{pageEntryCue:packagedTopicEntryCue}),remainingMs:90000,
    started:async()=>{log('application_provider_ready');},
    heartbeat:async()=>({snapshot:current,instructions:live?buildClassroomVoicePrompt(current,config.model,null).instructions:instructions,teachingGuidance:live?buildTeacherGuidance(current,null,readTeachingState({},current.profile.level)):undefined}),

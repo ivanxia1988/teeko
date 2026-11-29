@@ -91,6 +91,21 @@ function pointItem(events:ClassroomJournalEvent[]):ClassroomTimelineItem{
  return{...row,id:events[0].id,eventIds:events.map(event=>event.id),events,severity:failure?['cancelled','expired'].includes(failure.stage)?'warning':'error':severity(events)};
 }
 function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
+ if(event.name==='topic_mark_playback')return item(event,'visual','讲解触发教材标注',event.details.objectIds?.join('、')??null,'浏览器已播放到标注位置。');
+ if(event.name==='voice_playback_held'){
+  const reasons:Record<string,string>={learner_audio:'麦克风检测到语音或正在确认停顿',learner_transcript:'等待学生语音转写结束',microphone_gap:'等待麦克风音频',context_ack:'等待语音服务确认课堂状态',annotation_result:'等待标注结果',previous_output:'等待上一段老师语音结束'};
+  const reason=reasons[event.details.state??''];
+  const duration=event.details.durationMs;
+  return reason&&duration!==undefined
+   ?item(event,'connection','老师播放暂缓',`${reason}，${duration} 毫秒`,'时长来自服务端观察到的播放等待。')
+   :null;
+ }
+ if(event.name==='voice_input_filter'){
+  if(event.status==='failed')return item(event,'issue','输入降噪失败',null,'已恢复原始收音，本次连接不能用于降噪对照。');
+  if(event.details.state==='active')return item(event,'connection','输入降噪已开启',null,'本次记录服务端播放等待，浏览器采集时延暂不与降噪后的语音配对。');
+  if(event.details.state==='baseline')return item(event,'connection','使用原始收音');
+  return null;
+ }
  if(event.name==='audio_continuity'){
   const stats=event.details.audioStats;if(!stats||!audioContinuityHasGap(stats))return null;
   const title=stats.playbackGapCount?'浏览器出现播放片间空档':stats.maxScheduleLagMs&&stats.maxScheduleLagMs>=100?'后台音频发送调度延后':'音频片段到达间隔偏大';

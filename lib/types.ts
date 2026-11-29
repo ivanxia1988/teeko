@@ -3,12 +3,18 @@ export type Point = { x: number; y: number };
 export type Box = { x: number; y: number; w: number; h: number };
 export type PageObject = { id: string; label: string; chinese: string; box: Box };
 export type BookPage = { id: string; image: string; width: number; height: number; objects: PageObject[] };
+export type ReadingMark = {
+  objectId: string;
+  speaker: 'teacher' | 'learner';
+  phrases: string[];
+};
 export type ReadingActivity = {
   phase: 'predict' | 'read' | 'explain' | 'design' | 'retell' | 'chat';
   passage: string;
   goal: string;
   teacherNotes: string;
   followUp: string;
+  marks?: ReadingMark[];
 };
 export type LessonStep = {
   id: string;

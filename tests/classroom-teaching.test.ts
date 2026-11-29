@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classroomControl, spokenTaskAttempt } from '../lib/server/classroom-teaching.ts';
+import { classroomControl, spokenReadingPageTurn, spokenTaskAttempt } from '../lib/server/classroom-teaching.ts';
 import { PICNIC_COURSE, PICNIC_COURSE_V1 } from '../lib/server/course-catalog.ts';
 import { classroomInstructions } from '../lib/server/classroom-runtime.ts';
 import type { ClassroomSnapshot } from '../lib/classroom-contract.ts';
@@ -71,4 +71,8 @@ test('reading navigation distinguishes an explicit next from skip without matchi
  for(const text of ['Skip.','Please skip this.','换一题','不想重复了'])assert.equal(navigation(text),'skip',text);
  for(const text of ['Next year I want to build a robot.','The next robot will swim.','I do not want the next page.','Can it fly?','Can you read this?','Pause.'])assert.equal(navigation(text),null,text);
  assert.equal(classroomControl('Next.'),'skip');assert.equal(classroomControl('下一段'),null);
+});
+test('only an explicit request for the next page turns the physical reading page',()=>{
+ for(const text of ['Next page.','Could we go to the next page, please?','下一页。','请读下一页好吗？'])assert.equal(spokenReadingPageTurn(text),true,text);
+ for(const text of ['Next.','Next paragraph, please.','下一段','继续读','I do not want the next page.','The next page was useful.'])assert.equal(spokenReadingPageTurn(text),false,text);
 });

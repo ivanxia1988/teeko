@@ -38,10 +38,10 @@ function fixture(options:{failWrite?:boolean;unauthorized?:boolean;invalidBindin
 async function clickAsync(element:HTMLElement){await act(async()=>{fireEvent.click(element);await new Promise(resolve=>setTimeout(resolve,0));});}
 async function openAgents(){await waitFor(()=>assert(screen.getByRole('button',{name:'教师智能体'})));fireEvent.click(screen.getByRole('button',{name:'教师智能体'}));await waitFor(()=>assert(screen.getByLabelText('智能体名称')));}
 
-test('admin shows real overview data and a material placeholder without an upload control',async()=>{
+test('admin shows real overview data and links to the dedicated course management page',async()=>{
  fixture();render(<AdminConsole/>);
  await waitFor(()=>assert(screen.getByText('12')));assert(screen.getByText('累计注册用户'));
- fireEvent.click(screen.getByRole('button',{name:'教材管理'}));assert(screen.getByRole('heading',{name:'教材管理'}));assert.equal(document.querySelector('input[type=file]'),null);assert.equal(screen.queryByRole('button',{name:/上传/}),null);
+ assert.equal(screen.getByRole('link',{name:'教材管理'}).getAttribute('href'),'/admin/courses');assert.equal(document.querySelector('input[type=file]'),null);
 });
 test('model creation sends model settings only and a failed save preserves form values',async()=>{
  const f=fixture({failWrite:true});render(<AdminConsole/>);await waitFor(()=>assert(screen.getByText('累计注册用户')));

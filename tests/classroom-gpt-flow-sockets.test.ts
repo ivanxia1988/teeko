@@ -4,7 +4,8 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import WebSocket,{WebSocketServer} from 'ws';
-import {attachClassroomSockets,type VoiceLease} from '../lib/server/classroom-sockets';
+import {attachClassroomSockets,type ClassroomSocketOptions,type VoiceLease} from '../lib/server/classroom-sockets';
+import type {ClassroomJournalEntry} from '../lib/classroom-journal';
 import {refreshClassroom} from '../lib/server/classroom-events';
 import {ROBOT_READING_COURSE} from '../lib/server/robot-reading-course';
 import {teacherSnapshot} from './teacher-runtime-fixture';
@@ -13,34 +14,35 @@ import type {ClassroomSnapshot} from '../lib/classroom-contract';
 type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:string;playbackId?:number;classroom?:ClassroomSnapshot};
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
-async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'=false,phraseMarks=true){
+async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
- const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[];let peer:WebSocket|undefined;
+ const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined;
  let toolCalls=0;
- const {bundledTopicContent}=await import('../lib/server/topic-content');
+ const {bundledTopicContent,loadTopicContent}=await import('../lib/server/topic-content');
  const whale=(await bundledTopicContent()).courses.find(c=>c.id==='whale-snot-drones')!;
- const course=packagedReading==='whale'?whale:packagedReading?{...ROBOT_READING_COURSE,topic:{category:'science' as const,difficulty:'starter' as const}}:ROBOT_READING_COURSE;
- let current=teacherSnapshot({id,course,stepIndex:0,...(packagedReading==='whale'?{preferences:{provider:'openai' as const,language:'english' as const,style:'gentle' as const,voice:'female' as const,soundEffects:false}}:{})});
+ const course=packagedReading==='whale'?whale:packagedReading==='paper-glider'?(await loadTopicContent('courses/drafts')).courses.find(c=>c.id==='paper-glider')!
+  :packagedReading?{...ROBOT_READING_COURSE,topic:{category:'science' as const,difficulty:'starter' as const}}:ROBOT_READING_COURSE;
+ let current=teacherSnapshot({id,course,stepIndex:0,...(typeof packagedReading==='string'?{preferences:{provider:'openai' as const,language:'english' as const,style:'gentle' as const,voice:'female' as const,soundEffects:false}}:{})});
  const reference=()=>({snapshot:current,instructions:`Synthetic task ${current.stepIndex}.`});
  vendor.on('connection',socket=>{peer=socket;socket.on('message',raw=>{const event=JSON.parse(raw.toString()) as Wire;sent.push(event);if(event.type==='session.thinking.append')socket.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));if(event.type==='session.close')socket.send(JSON.stringify({type:'session.closed'}));});socket.send(JSON.stringify({type:'session.started',session:{id:'synthetic-gpt-flow'}}));});
  upHttp.listen(0,'127.0.0.1');await once(upHttp,'listening');const up=upHttp.address();assert(up&&typeof up!=='string');
- const lease:VoiceLease={id,epoch:1,provider:'openai',...(packagedReading==='whale'&&phraseMarks?{topicPhraseMarkExperiment:true as const}:{}),...reference(),...(lab?{labCompletedSpeech:true as const}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async e=>{if(e.role==='child'&&e.final)transcripts.push({text:e.text,contextKey:e.contextKey});},tool:async(_name,_args,callId,request)=>{
+ const lease:VoiceLease={id,epoch:1,provider:'openai',...reference(),...(lab?{labCompletedSpeech:true as const}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async e=>{if(e.role==='child'&&e.final)transcripts.push({text:e.text,contextKey:e.contextKey});},tool:async(_name,_args,callId,request)=>{
    toolCalls++;
    if(!toolAdvance)return{output:{status:'conversation'},snapshot:current};
    assert(request);assert(callId);const before=captureClassroomToolState(current);assert(before.ok);
    current={...current,revision:current.revision+1,stepIndex:1};const after=captureClassroomToolState(current);assert(after.ok);
    return{output:{status:'confirmed',english:'The learner participation was recorded. Continue naturally.'},snapshot:current,execution:{type:'tool.advance' as const,requestId:request.id,callId,before:before.snapshot.context,after:after.snapshot.context}};
-  },closed:async()=>{}};
- const owner=attachClassroomSockets(app,{origin:'http://localhost:8080',open:async()=>lease,config:()=>({key:'fixture-not-real',model:'gpt-live-1',voice:'gleam',childDataReady:true}),connect:()=>new WebSocket(`ws://127.0.0.1:${up.port}`),heartbeatMs:60000,startupMs:2000,closeMs:30,gptAdvanceWaitMs,silencePromptEnabled:false,connectionProbeMs:60000});
+  },journal:async event=>{journal.push(event);},closed:async()=>{}};
+ const owner=attachClassroomSockets(app,{origin:'http://localhost:8080',open:async()=>lease,config:()=>({key:'fixture-not-real',model:'gpt-live-1',voice:'gleam',childDataReady:true}),connect:()=>new WebSocket(`ws://127.0.0.1:${up.port}`),heartbeatMs:60000,startupMs:2000,closeMs:30,gptAdvanceWaitMs,silencePromptEnabled:silencePromptMs!==undefined,silencePromptMs,connectionProbeMs:60000,createInputFilter});
  app.listen(0,'127.0.0.1');await once(app,'listening');const address=app.address();assert(address&&typeof address!=='string');
  const client=new WebSocket(`ws://127.0.0.1:${address.port}/ws/classrooms/${id}`,{headers:{Origin:'http://localhost:8080',Cookie:`teeko_session=${'f'.repeat(43)}`}});client.on('error',()=>{});client.on('message',raw=>down.push(JSON.parse(raw.toString()) as Wire));
  await once(client,'open');await waitFor(()=>down.some(e=>e.type==='ready')&&sent.some(e=>e.type==='session.commentary.append'));
  const flush=async()=>{assert(peer);const pong=once(peer,'pong');peer.ping('flush');await pong;await new Promise(resolve=>setTimeout(resolve,30));};
- return {client,down,sent,transcripts,id,flush,get toolCalls(){return toolCalls;},
+ return {client,down,sent,transcripts,journal,id,flush,get toolCalls(){return toolCalls;},
   input(sample:number,count=1){for(let i=0;i<count;i++)client.send(JSON.stringify({type:'audio',audio:pcm(sample)}));},
   output(sample:number,ms=100){peer!.send(JSON.stringify({type:'session.output_audio.delta',delta:pcm(sample,ms)}));},
   delegate(){peer!.send(JSON.stringify({type:'session.delegation.created',delegation:{id:'gpt-advance-delegation',target:'client'}}));},
-  teacherTranscript(text:string){peer!.send(JSON.stringify({type:'session.output_transcript.delta',delta:text}));},
+  teacherTranscript(text:string,endMs?:number){peer!.send(JSON.stringify({type:'session.output_transcript.delta',delta:text,end_ms:endMs}));},
   transcript(text:string){peer!.send(JSON.stringify({type:'session.input_transcript.delta',delta:text}));},
   async advance(explicit=false){current={...current,revision:current.revision+1,stepIndex:1,outcomes:[{stepId:current.course.steps[0].id,status:'independent'}]};await refreshClassroom(id,explicit?'explicit_navigation':undefined);await flush();},
   async pause(){current={...current,revision:current.revision+1,status:'paused'};await refreshClassroom(id,'explicit_navigation');await flush();},
@@ -48,6 +50,84 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
   async close(){client.terminate();await owner.close();for(const s of vendor.clients)s.terminate();await new Promise<void>(r=>vendor.close(()=>r()));await new Promise<void>(r=>upHttp.close(()=>r()));await new Promise<void>(r=>app.close(()=>r()));}
  };
 }
+
+test('voice focus feeds the same 100 ms filtered frames to GPT and the classroom speech gate',async()=>{
+ let closed=0;
+ const f=await fixture(false,undefined,false,'whale',()=>({
+  process:frame=>frame.readInt16LE(0)===1500?Buffer.alloc(frame.length):frame,
+  close:()=>{closed++;},
+ }));
+ try {
+  f.input(1500,2);
+  await waitFor(()=>f.sent.filter(event=>event.type==='session.input_audio.append').length===2);
+  assert.deepEqual(f.sent.filter(event=>event.type==='session.input_audio.append').map(event=>event.audio),[pcm(0),pcm(0)]);
+  assert.equal(f.down.some(event=>event.type==='interrupt'),false);
+  f.input(2500);
+  await waitFor(()=>f.down.some(event=>event.type==='interrupt'));
+  await waitFor(()=>f.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2500)));
+  await f.flush();
+  f.input(0,7);f.output(0,500);
+  await waitFor(()=>f.journal.some(event=>event.name==='voice_playback_held'&&event.details?.state==='learner_audio'));
+  const held=f.journal.find(event=>event.name==='voice_playback_held'&&event.details?.state==='learner_audio');
+  assert((held?.details?.durationMs??0)>0);
+ } finally {await f.close();}
+ assert.equal(closed,1);
+});
+
+test('voice focus failure is journaled once, releases the filter and restores the baseline for the connection',async()=>{
+ let processed=0,closed=0;
+ const f=await fixture(false,undefined,false,'whale',()=>({process(){processed++;throw new Error('opaque SDK error');},close(){closed++;}}));
+ try {
+  f.input(1800,2);
+  await waitFor(()=>f.sent.filter(event=>event.type==='session.input_audio.append').length===2);
+  assert.deepEqual(f.sent.filter(event=>event.type==='session.input_audio.append').map(event=>event.audio),[pcm(1800),pcm(1800)]);
+  const failures=f.journal.filter(event=>event.name==='voice_input_filter'&&event.status==='failed');
+  assert.equal(failures.length,1);
+  assert.doesNotMatch(JSON.stringify(failures),/opaque SDK error/);
+ } finally {await f.close();}
+ assert.equal(processed,1);assert.equal(closed,1);
+});
+
+test('voice focus initialization cannot interrupt the baseline or affect another topic',async()=>{
+ let attempts=0;
+ const failing=()=>{attempts++;throw new Error('opaque SDK configuration error');};
+ const whale=await fixture(false,undefined,false,'whale',failing);
+ try {
+  await waitFor(()=>whale.journal.some(event=>event.name==='voice_input_filter'&&event.status==='failed'));
+  whale.input(2000);
+  await waitFor(()=>whale.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2000)));
+ } finally {await whale.close();}
+ const other=await fixture(false,undefined,false,true,failing);
+ try {
+  other.input(2000);
+  await waitFor(()=>other.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2000)));
+  assert(!other.journal.some(event=>event.name==='voice_input_filter'));
+ } finally {await other.close();}
+ assert.equal(attempts,1);
+});
+
+test('voice focus rejected background still allows a single silence prompt after browser playback drains',async()=>{
+ const f=await fixture(false,undefined,false,'whale',()=>({
+  process:frame=>Buffer.alloc(frame.length),close:()=>{},
+ }),30);
+ const mic=setInterval(()=>f.input(1500),100);
+ let receipts:ReturnType<typeof setInterval>|undefined;
+ try {
+  f.output(2000);
+  await waitFor(()=>f.down.some(event=>event.type==='audio'));
+  await waitFor(()=>f.down.some(event=>event.type==='playback.probe'));
+  assert.equal(f.journal.filter(event=>event.name==='silence_prompt').length,0);
+  const answered=new Set<Wire>();
+  receipts=setInterval(()=>{
+   for(const probe of f.down.filter(event=>event.type==='playback.probe'&&!answered.has(event))){
+    answered.add(probe);f.answerProbe(probe);
+   }
+  },10);
+  await waitFor(()=>f.journal.some(event=>event.name==='silence_prompt'));
+  await waitFor(()=>f.sent.filter(event=>event.type==='session.commentary.append').length===2);
+  assert.equal(f.journal.filter(event=>event.name==='silence_prompt').length,1);
+ } finally {clearInterval(mic);clearInterval(receipts);await f.close();}
+});
 
 test('packaged GPT reading navigation persists the spoken control without a competing delegation',async()=>{
  const f=await fixture(false,undefined,false,true);
@@ -171,10 +251,34 @@ test('recognized packaged navigation holds old-page speech until the full applic
 });
 
 
-test('ordinary whale connections keep buffered PCM but never enable unverified phrase inference',async()=>{
- const f=await fixture(false,undefined,false,'whale',false);try{
-  f.teacherTranscript('Look at the spray.');f.output(1800,100);f.output(0,350);await f.flush();
-  assert(!f.down.some(e=>e.type==='topic.mark'));await waitFor(()=>f.down.some(e=>e.type==='audio'));
+test('ordinary whale connections emit a lesson mark only after the teaching passage and its audio',async()=>{
+ const f=await fixture(false,undefined,false,'whale');try{
+  f.teacherTranscript('Look at the spray.');await f.flush();
+  assert(!f.down.some(e=>e.type==='topic.mark'));
+  f.output(1800,100);f.output(0,350);
+  await waitFor(()=>f.down.some(e=>e.type==='topic.mark'));
+  await waitFor(()=>f.down.some(e=>e.type==='audio'));
   assert(f.down.some(e=>e.type==='audio'&&typeof (e as unknown as {topicStreamId?:string}).topicStreamId==='string'));
+ }finally{await f.close();}
+});
+
+test('a new package sends its own mark on the standard GPT Live socket',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider');
+ try{
+  assert(!f.down.some(event=>event.type==='topic.mark'));
+  f.teacherTranscript('The glider has two wings.',900);
+  f.output(1800,100);
+  await waitFor(()=>f.down.some(event=>event.type==='topic.mark'));
+  const mark=f.down.find(event=>event.type==='topic.mark') as unknown as {objectId:string;contextKey:string};
+  assert.equal(mark.objectId,'wing');
+  assert.equal(mark.contextKey,`${f.id}:1:0`);
+  await f.advance(true);
+  f.input(0,8);f.output(0,500);await f.flush();
+  f.teacherTranscript('Try two flights, changing one fold.',2100);
+  f.output(1800,100);
+  await waitFor(()=>f.down.filter(event=>event.type==='topic.mark').length===2);
+  const second=f.down.findLast(event=>event.type==='topic.mark') as unknown as {objectId:string;contextKey:string};
+  assert.equal(second.objectId,'flight-path');
+  assert.equal(second.contextKey,`${f.id}:1:1`);
  }finally{await f.close();}
 });

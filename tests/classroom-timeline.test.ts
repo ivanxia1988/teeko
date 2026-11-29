@@ -9,6 +9,13 @@ const start=Date.parse('2026-11-15T00:00:00Z');
 const event=(id:string,patch:Partial<ClassroomJournalEvent>={},details:ClassroomJournalEvent['details']={}):ClassroomJournalEvent=>({id,createdAt:new Date(start).toISOString(),epoch:1,revision:2,stepIndex:0,kind:'interaction',actor:'application',status:'recorded',name:'test_event',text:null,correlationId:null,...patch,details});
 const progress=(events:ClassroomJournalEvent[],patch:Partial<Parameters<typeof describeClassroomProgress>[1]>={})=>describeClassroomProgress(events,{status:'active',now:start+1000,complete:true,...patch});
 
+test('GPT playback hold has a reason and wall time without claiming the speaker was identified',()=>{
+ const [row]=buildClassroomTimeline([event('1',{kind:'connection',name:'voice_playback_held'},{state:'learner_audio',durationMs:870})]);
+ assert.equal(row.title,'老师播放暂缓');
+ assert.match(row.text??'',/麦克风.*语音/);
+ assert.match(row.text??'',/870 毫秒/);
+});
+
 test('timeline shows conversation but hides normal diagnostic, heartbeat, board commit and internal assessment noise',()=>{
  const result=buildClassroomTimeline([
   event('1',{kind:'utterance',actor:'child',text:'An apple.',name:'transcript'}),

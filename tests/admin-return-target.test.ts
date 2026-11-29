@@ -33,6 +33,12 @@ test('admin login href encodes the validated target once and preserves the defau
  for(const value of [undefined,'/admin','https://outside.test',encodeURIComponent(target),[target]])assert.equal(adminLoginHref(value),'/admin/login');
 });
 
+test('admin allows the literal course management page as a login destination',()=>{
+ assert.equal(safeAdminReturnTarget('/admin/courses'),'/admin/courses');
+ assert.equal(adminLoginHref('/admin/courses'),'/admin/login?returnTo=%2Fadmin%2Fcourses');
+ for(const value of ['/admin/courses?next=//outside.test','/admin/courses/','/admin/courses#other','/admin/%63ourses'])assert.equal(safeAdminReturnTarget(value),'/admin');
+});
+
 test('successful separate admin authentication returns to the validated diagnostic target',async()=>{
  const destinations:string[]=[];render(React.createElement(AdminLogin,{returnTo:target,navigate:path=>destinations.push(path)}));
  await waitFor(()=>assert(!(screen.getByRole('button',{name:'登录后台'}) as HTMLButtonElement).disabled));

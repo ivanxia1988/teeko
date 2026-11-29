@@ -30,6 +30,14 @@ function topicCard(course: BundledCourse): TopicCard {
   };
 }
 
+export function mergePublishedTopicCards(existing: readonly TopicCard[], published: readonly PublishedCourse[]): TopicCard[] {
+  const cards = new Map(existing.map(card => [card.id, card]));
+  for (const course of published) {
+    if (course.topic) cards.set(course.id, topicCard({ ...course, topic: course.topic }));
+  }
+  return [...cards.values()];
+}
+
 export async function loadTopicContent(root: string): Promise<TopicContent> {
   const folder = await lstat(root).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;

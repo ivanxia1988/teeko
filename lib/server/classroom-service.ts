@@ -15,15 +15,17 @@ import {captureClassroomSelection} from '../classroom-event-input';
 import {captureClassroomPoint,type ClassroomPointRequest} from '../classroom-point';
 import {canHighlightRobotWings} from './classroom-live-highlight';
 import {classroomPointDiagnosticsBodySchema,type ClassroomPointDiagnosticEvent} from '../classroom-point-diagnostics';
-import { classroomControl, isReadingSupportRequest, normalizeClassroomSpeech, readingNavigation, spokenTaskAttempt } from './classroom-teaching';
-import {isOpenClassroomConversation,isReadingRecital,isReadingStep} from '../classroom-reading';
+import { classroomControl, isReadingSupportRequest, normalizeClassroomSpeech, readingNavigation, spokenReadingPageTurn, spokenTaskAttempt } from './classroom-teaching';
+import {isOpenClassroomConversation,isReadingRecital,isReadingStep,nextTeachingPageStep} from '../classroom-reading';
 import {resolvePublishedTeacher} from './admin-service';
 import type {FrozenTeacherConfig} from '../teacher-agent';
 import {DEFAULT_TEACHER_POLICY} from '../teacher-agent';
 import {readTeachingState,recordTeachingEvidence,teacherAssessmentResultSchema,type TeacherAssessmentResult} from '../teacher-instructions';
 import type {TeacherAssessment} from './teacher-assessment';
 import type { ClassroomAction, ClassroomFeedback, ClassroomOutcome, ClassroomPreferences, ClassroomSnapshot, CourseCard, PublishedCourse, RecentClassroom } from '../classroom-contract';
-import {TOPIC_CATALOG,isTopicCourse,parseTopicHistoryQuery,encodeTopicHistoryCursor,type TopicCard,type TopicHistoryResponse,type TopicHistoryRecord} from '../topic-learning';
+import {TOPIC_CATALOG,isTopicCourse,isTopicCourseId,parseTopicHistoryQuery,encodeTopicHistoryCursor,type TopicCard,type TopicHistoryResponse,type TopicHistoryRecord} from '../topic-learning';
+import type {CoursePublishingService} from './course-publishing';
+import {mergePublishedTopicCards} from './topic-content';
 
 export class ClassroomError extends Error {
   constructor(public code:string,message:string,public status=409){super(message);}
@@ -38,9 +40,10 @@ type Row = {
   teacher_config:FrozenTeacherConfig|null;teaching_state:unknown;
 };
 type Transcript={role:'child'|'teacher';text:string;final:boolean;itemId?:string;contextKey?:string;source?:'speech'|'typed'};
+type ReadingPageTurn={epoch:number;ownerToken:string;contextKey:string;itemId:string;text:string;authorize?:()=>Promise<boolean>};
 type ChildEvidence={item_id:string;text:string;created_at:Date;source:'speech'|'typed'};
 type HighlightIntent={type:'highlight';objectIds:string[];itemIds:string[]}|{type:'clarify'};
-type Options={now?:()=>Date;maxSeconds?:number;dailySeconds?:number;assess?:TeacherAssessment;topicCards?:readonly TopicCard[];bundledVersions?:ReadonlyMap<string,string>};
+type Options={now?:()=>Date;maxSeconds?:number;dailySeconds?:number;assess?:TeacherAssessment;topicCards?:readonly TopicCard[];bundledVersions?:ReadonlyMap<string,string>;coursePublication?:Pick<CoursePublishingService,'getPublishedVersion'|'listPublished'>};
 type Assessed={itemId:string;contextKey:string;createdAt:Date;result:TeacherAssessmentResult};
 type AssessmentFlight={itemId:string;contextKey:string;controller:AbortController;promise:Promise<Assessed|null>;expires:ReturnType<typeof setTimeout>};
 type ToolOutput=ClassroomToolOutput;
@@ -70,9 +73,10 @@ export class ClassroomService {
   private assess?:TeacherAssessment;private assessments=new Map<string,AssessmentFlight>();
   private topicCards:readonly TopicCard[];
   private bundledVersions?:ReadonlyMap<string,string>;
+  private coursePublication?:Options['coursePublication'];
   constructor(private pool:Pool,options:Options={}){
     this.assess=options.assess;this.now=options.now??(()=>new Date()); this.maxMs=(options.maxSeconds??900)*1000; this.dailyMs=(options.dailySeconds??3600)*1000;this.hasExplicitMax=options.maxSeconds!==undefined;
-    this.topicCards=options.topicCards??TOPIC_CATALOG;this.bundledVersions=options.bundledVersions;
+    this.topicCards=options.topicCards??TOPIC_CATALOG;this.bundledVersions=options.bundledVersions;this.coursePublication=options.coursePublication;
     if(!Number.isFinite(this.maxMs)||!Number.isFinite(this.dailyMs)||this.maxMs<=0||this.dailyMs<this.maxMs) throw new Error('Invalid classroom limits.');
   }
   private async tx<T>(accountId:string,work:(db:PoolClient)=>Promise<T>):Promise<T>{
@@ -152,10 +156,9 @@ export class ClassroomService {
   }
   private async snapshot(db:PoolClient,row:Row,course?:PublishedCourse):Promise<ClassroomSnapshot>{return {id:row.id,course:course??await this.course(db,row),profile:row.profile,preferences:row.preferences,status:row.status,revision:row.revision,connectionEpoch:row.connection_epoch,stepIndex:row.step_index,elapsedSeconds:Math.floor(Number(row.elapsed_ms)/1000),remainingSeconds:Math.max(0,Math.ceil((Number(row.max_ms)-Number(row.elapsed_ms))/1000)),maxSeconds:Number(row.max_ms)/1000,outcomes:row.outcomes,teacherObjectIds:row.teacher_object_ids,feedback:row.feedback,endReason:row.end_reason,startedAt:row.started_at.toISOString(),endedAt:row.ended_at?.toISOString()??null,reportStatus:'unavailable'};}
   private async markPlannedTopicObject(db:PoolClient,row:Row,course:PublishedCourse){
-    // Whale marks are ephemeral and scheduled on the browser audio clock.
-    if(course.id==='whale-snot-drones'&&course.version==='1')return;
     if(!course.topic||row.status!=='active'||row.preferences.provider!=='openai')return;
     const step=course.steps[row.step_index],target=step?.targetId;
+    if(isReadingStep(step)&&!isTopicCourseId(course.id))return;
     if(!target||row.teacher_object_ids.includes(target)||!course.pages.find(page=>page.id===step.pageId)?.objects.some(object=>object.id===target))return;
     row.teacher_object_ids=[target];
     await this.note(db,row,{eventKey:`planned-topic-mark:${row.connection_epoch}:${row.step_index}`,kind:'tool',actor:'application',status:'confirmed',name:'highlight_objects',details:{source:'application',contextKey:`${row.id}:${row.connection_epoch}:${row.step_index}`,objectIds:[target],highlighted:[target],resultStatus:'confirmed',action:'planned_mark'}});
@@ -165,7 +168,8 @@ export class ClassroomService {
   async topics():Promise<TopicCard[]>{
     const published=await this.pool.query('SELECT DISTINCT id FROM teeko_courses WHERE id=ANY($1::text[])',[this.topicCards.map(topic=>topic.id)]);
     const available=new Set(published.rows.map(row=>row.id));
-    return this.topicCards.filter(topic=>available.has(topic.id)).map(topic=>structuredClone(topic));
+    const fallback=this.topicCards.filter(topic=>available.has(topic.id)).map(topic=>structuredClone(topic));
+    return mergePublishedTopicCards(fallback,await this.coursePublication?.listPublished()??[]);
   }
   async topicHistory(accountId:string,input:unknown={}):Promise<Omit<TopicHistoryResponse,'ok'>>{
     const parsed=parseTopicHistoryQuery(input);if(!parsed.ok)throw new ClassroomError('INVALID_INPUT','请求内容无效，请重新操作。',400);
@@ -209,9 +213,10 @@ export class ClassroomService {
     for(const row of unfinished.rows){await this.settle(db,row);await this.save(db,row);if(row.status!=='ended') fail('CLASSROOM_EXISTS','你还有一节未结束的课堂，请先继续或结束它。');}
     const profile=(await db.query('SELECT name,age_range,level FROM teeko_profiles WHERE account_id=$1',[accountId])).rows[0];
     if(!profile)fail('PROFILE_REQUIRED','请先填写孩子档案。');
-    const bundledVersion=this.bundledVersions?.get(courseId);
-    const selected=(await db.query<{version:string;manifest:PublishedCourse}>('SELECT version,manifest FROM teeko_courses WHERE id=$1 AND ($2::text IS NULL OR version=$2) ORDER BY published_at DESC LIMIT 1',[courseId,bundledVersion??null])).rows[0];
-    if(!selected||selected.manifest.topic&&this.bundledVersions&&!bundledVersion)fail('COURSE_UNAVAILABLE','这门课程暂时不可用。',404);
+    const liveVersion=await this.coursePublication?.getPublishedVersion(courseId,db);
+    const visibleVersion=liveVersion??this.bundledVersions?.get(courseId);
+    const selected=(await db.query<{version:string;manifest:PublishedCourse}>('SELECT version,manifest FROM teeko_courses WHERE id=$1 AND ($2::text IS NULL OR version=$2) ORDER BY published_at DESC LIMIT 1',[courseId,visibleVersion??null])).rows[0];
+    if(!selected||selected.manifest.topic&&(this.bundledVersions||this.coursePublication)&&!visibleVersion)fail('COURSE_UNAVAILABLE','这门课程暂时不可用。',404);
     const used=Number((await db.query('SELECT milliseconds FROM teeko_classroom_usage WHERE account_id=$1 AND day_key=$2',[accountId,day(this.now())])).rows[0]?.milliseconds??0);
     const remaining=this.dailyMs-used;if(remaining<1000)fail('DAILY_LIMIT','今天的试上课时长已用完，明天再来。');
     const saved=(await db.query('SELECT preferences FROM teeko_preferences WHERE account_id=$1',[accountId])).rows[0]?.preferences;
@@ -382,6 +387,35 @@ export class ClassroomService {
     const step=course.steps[row.step_index];row.outcomes.push({stepId:step.id,status});row.step_index++;row.teacher_object_ids=[];
     if(row.step_index>=course.steps.length)this.finish(row,'content_completed');
   }
+  private async turnReadingPage(accountId:string,id:string,request:ReadingPageTurn):Promise<boolean>{
+    return this.tx(accountId,async db=>{
+      const row=await this.row(db,accountId,id);await this.settle(db,row);
+      const unchanged=async()=>{await this.save(db,row);return false;};
+      if(row.status!=='active'||row.preferences.provider!=='openai'||row.connection_epoch!==request.epoch
+        ||row.owner_token!==request.ownerToken||request.contextKey!==`${id}:${request.epoch}:${row.step_index}`)return unchanged();
+      const course=await this.course(db,row),actionStep=row.step_index;
+      if(!course.topic||!isReadingStep(course.steps[actionStep]))return unchanged();
+      const nextStep=nextTeachingPageStep(course.steps,actionStep);
+      if(nextStep===null)return unchanged();
+      if(request.authorize){
+        try{if(!await request.authorize())return unchanged();}catch{return unchanged();}
+        await this.settle(db,row);
+        if(row.status!=='active')return unchanged();
+      }
+      const latest=readTeachingState(row.teaching_state,row.profile.level).latestInput;
+      if(latest?.epoch!==request.epoch||latest.contextKey!==request.contextKey||latest.itemId!==request.itemId)return unchanged();
+      const evidence=await this.recentChildEvidence(db,row);
+      if(evidence?.item_id!==request.itemId||evidence.text!==request.text.slice(0,1000))return unchanged();
+      this.cancelAssessment(id);row.feedback=null;
+      while(row.step_index<nextStep)this.advance(row,course,'unassessed');
+      row.revision++;
+      await this.markPlannedTopicObject(db,row,course);
+      await this.save(db,row);
+      await this.note(db,row,{eventKey:journalKey('page-turn',`${request.epoch}:${request.itemId}`),kind:'interaction',actor:'child',status:'confirmed',
+        name:'next',correlationId:request.itemId,details:{action:'next_page',source:evidence.source,state:row.status}},actionStep);
+      return true;
+    });
+  }
   async action(accountId:string,id:string,action:ClassroomAction){return this.tx(accountId,async db=>{
     const row=await this.row(db,accountId,id);await this.settle(db,row);
     const duplicate=await db.query('SELECT 1 FROM teeko_classroom_actions WHERE classroom_id=$1 AND event_id=$2',[id,action.eventId]);
@@ -454,6 +488,10 @@ export class ClassroomService {
     await this.transcript(accountId,id,epoch,token,{...event,itemId});
     if(event.role!=='child'||!event.final||!event.contextKey)return;
     const state=await this.get(accountId,id),step=state.course.steps[state.stepIndex];
+    if(state.course.topic&&state.preferences.provider==='openai'&&isReadingStep(step)&&spokenReadingPageTurn(event.text)){
+      const applied=await this.turnReadingPage(accountId,id,{epoch,ownerToken:token,contextKey:event.contextKey,itemId:itemId.slice(0,200),text:event.text,authorize});
+      return applied?'navigation' as const:undefined;
+    }
     const control=(isReadingStep(step)?readingNavigation(event.text):null)??classroomControl(event.text);
     if(control){
       if((control==='skip'||control==='next')&&isOpenClassroomConversation(step))return;

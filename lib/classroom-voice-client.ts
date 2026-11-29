@@ -13,6 +13,7 @@ import {captureClassroomPoint,type ClassroomPointInput} from './classroom-point'
 import {CLASSROOM_POINT_REASONS,type ClassroomPointReason} from './classroom-point-diagnostics';
 import {reportClassroomPointObservation,flushClassroomPointObservations,type ClassroomPointObservation} from './classroom-point-diagnostics-client';
 import {audioContinuityReportSchema,type AudioContinuityStats} from './classroom-audio-diagnostics';
+import {classroomSpeechMarkTargets} from './classroom-reading';
 
 export type ClassroomAnnotationInput={contextKey:string;action:'draw'|'undo';strokeCount:number;pointCount:number};
 
@@ -81,7 +82,7 @@ export class ClassroomVoiceClient {
   private diagnosticResponses=new Map<string,{turnId:string;at:number;started:boolean;completed:boolean;lastSample:number;metrics:PcmPlaybackMetrics|null}>();
   private playbackProbe:string|null=null;
   private playbackId=0;
-  private topicMark:{contextKey:string;objectId:string}|null=null;
+  private topicMark:{contextKey:string;objectIds:Set<string>}|null=null;
   private topicMarkGeneration=0;
   private playbackKnown=true;
   private playbackState:PcmPlaybackState|null=null;
@@ -231,15 +232,17 @@ export class ClassroomVoiceClient {
   }
   private publishSnapshot(snapshot:ClassroomSnapshot){
     const mark=this.topicMark;
-    this.options.onSnapshot(mark&&mark.contextKey===this.audioDiagnosticContext?{...snapshot,teacherObjectIds:[...new Set([...snapshot.teacherObjectIds,mark.objectId])]}:snapshot);
+    this.options.onSnapshot(mark&&mark.contextKey===this.audioDiagnosticContext?{...snapshot,teacherObjectIds:[...new Set([...snapshot.teacherObjectIds,...mark.objectIds])]}:snapshot);
   }
   private receiveTopicMark(event:Record<string,unknown>){
-    const snapshot=this.chalkSnapshot,step=snapshot?.course.steps[snapshot.stepIndex];
-    if(!this.ready||this.stopped||this.options.provider!=='openai'||!snapshot?.course.topic||snapshot.status!=='active'||event.contextKey!==this.audioDiagnosticContext||event.objectId!==step?.targetId||typeof event.streamId!=='string'||event.streamId.length>128||!Number.isSafeInteger(event.sample)||(event.sample as number)<1)return;
-    const generation=this.topicMarkGeneration,contextKey=this.audioDiagnosticContext!,objectId=event.objectId as string;
-    this.audio?.atPlaybackSample?.({timelineId:event.streamId,sample:event.sample as number,onPlayed:()=>{
+    const snapshot=this.chalkSnapshot;
+    if(!this.ready||this.stopped||this.options.provider!=='openai'||!snapshot?.course.topic||snapshot.status!=='active'||event.contextKey!==this.audioDiagnosticContext||typeof event.objectId!=='string'||!classroomSpeechMarkTargets(snapshot).includes(event.objectId)||typeof event.streamId!=='string'||event.streamId.length>128||!Number.isSafeInteger(event.sample)||(event.sample as number)<1)return;
+    const generation=this.topicMarkGeneration,contextKey=this.audioDiagnosticContext!,objectId=event.objectId,streamId=event.streamId,sample=event.sample as number;
+    this.audio?.atPlaybackSample?.({timelineId:streamId,sample,onPlayed:()=>{
       if(this.stopped||generation!==this.topicMarkGeneration||contextKey!==this.audioDiagnosticContext||!this.chalkSnapshot)return;
-      this.topicMark={contextKey,objectId};this.publishSnapshot(this.chalkSnapshot);
+      this.topicMark??={contextKey,objectIds:new Set()};
+      this.topicMark.objectIds.add(objectId);this.publishSnapshot(this.chalkSnapshot);
+      this.send({type:'topic.mark.played',contextKey,objectId,streamId,sample});
     }});
   }
   private pointScope(){

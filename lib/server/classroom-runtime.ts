@@ -8,7 +8,8 @@ import { publishTrialCourses } from './course-catalog';
 import { createClassroomHandler, publicTopicCatalog } from './classroom-http';
 import type { ClassroomSnapshot } from '../classroom-contract';
 import {TOPIC_CATALOG} from '../topic-learning';
-import {bundledTopicContent} from './topic-content';
+import {bundledTopicContent,mergePublishedTopicCards} from './topic-content';
+import {CoursePublishingService} from './course-publishing';
 import type { VoiceLease } from './classroom-sockets';
 import { refreshClassroom } from './classroom-events';
 import {createOpenAIClassroomVision} from './classroom-vision-openai';
@@ -34,7 +35,7 @@ export async function getClassroomService(){
     const credential=await getTeacherCredentialRoutes().forModel(provider,'reasoning',input.config.routes[provider]!.reasoning);
     return createTeacherAssessment({provider,model,...credential})(input,signal);
   };
-  service??=new ClassroomService(pool,{assess,topicCards:[...TOPIC_CATALOG,...content.cards],bundledVersions:new Map(content.courses.map(course=>[course.id,course.version]))});return service;
+  service??=new ClassroomService(pool,{assess,topicCards:[...TOPIC_CATALOG,...content.cards],bundledVersions:new Map(content.courses.map(course=>[course.id,course.version])),coursePublication:new CoursePublishingService(pool)});return service;
 }
 export async function classroomProviders(config:FrozenTeacherConfig|null){
   const configured=await getTeacherCredentialRoutes().availability(config);
@@ -48,7 +49,13 @@ export async function handleClassroomRequest(request:Request){
   try{
     const path=new URL(request.url).pathname;
     if(path==='/api/v1/topics'&&request.method==='GET')
-      return await publicTopicCatalog(request,async()=>[...TOPIC_CATALOG,...(await bundledTopicContent()).cards]);
+      return await publicTopicCatalog(request,async()=>{
+        const bundled=[...TOPIC_CATALOG,...(await bundledTopicContent()).cards];
+        const databaseUrl=readRuntimeEnv('DATABASE_URL');
+        if(!databaseUrl)return bundled;
+        const published=await new CoursePublishingService(getAccountPool(databaseUrl)).listPublished();
+        return mergePublishedTopicCards(bundled,published);
+      });
     const origin=accountOrigin(),accounts=getAccountService(),service=await getClassroomService();
     const needsProviders=path==='/api/v1/classroom-options'||path==='/api/v1/classrooms'&&request.method==='POST';
     const providers=needsProviders?await classroomProviders(await resolvePublishedTeacher(getAccountPool(readRuntimeEnv('DATABASE_URL')))):[];
