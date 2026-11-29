@@ -1,0 +1,398 @@
+{
+  "id": "whale-snot-drones",
+  "version": "3",
+  "title": "无人机收集鲸鱼鼻涕",
+  "subtitle": "Drones and Whale Snot",
+  "description": "猜猜无人机为什么飞进鲸鱼喷出的水雾，再读一段真实的采样故事，并用短句讲给老师听。",
+  "words": [
+    "spray",
+    "sample",
+    "DNA"
+  ],
+  "objectives": [
+    "说出一个猜想",
+    "用英语说出无人机收集了什么",
+    "解释 sample 或 DNA 的意思",
+    "用短句复述为什么要收集样本",
+    "对鲸鱼是家人还是朋友给出一个想法"
+  ],
+  "durationMinutes": 15,
+  "sessionLimitSeconds": 900,
+  "topic": {
+    "category": "science",
+    "difficulty": "starter"
+  },
+  "reading": {
+    "sourceTitle": "Whole genome sequencing using whale snot",
+    "sourceUrl": "https://news.st-andrews.ac.uk/archive/whole-genome-sequencing-using-whale-snot/",
+    "attribution": "Original teaching adaptation and illustrations based on University of St Andrews research news, 17 November 2026."
+  },
+  "pages": [
+    {
+      "id": "whale-look",
+      "image": "/course-assets/whale-snot-drones/3/page-one.svg",
+      "width": 900,
+      "height": 620,
+      "objects": [
+        {
+          "id": "blow",
+          "label": "whale spray",
+          "chinese": "鲸鱼喷出的水雾",
+          "box": {
+            "x": 0.4,
+            "y": 0.226,
+            "w": 0.172,
+            "h": 0.303
+          }
+        },
+        {
+          "id": "drone",
+          "label": "drone",
+          "chinese": "无人机",
+          "box": {
+            "x": 0.471,
+            "y": 0.3,
+            "w": 0.178,
+            "h": 0.09
+          }
+        }
+      ]
+    },
+    {
+      "id": "whale-read",
+      "image": "/course-assets/whale-snot-drones/3/page-two.svg",
+      "width": 900,
+      "height": 620,
+      "objects": [
+        {
+          "id": "dish",
+          "label": "shallow dish",
+          "chinese": "浅采样皿",
+          "box": {
+            "x": 0.709,
+            "y": 0.448,
+            "w": 0.187,
+            "h": 0.213
+          }
+        },
+        {
+          "id": "sample-sentence",
+          "label": "sample sentence",
+          "chinese": "样本句",
+          "box": {
+            "x": 0.04,
+            "y": 0.345,
+            "w": 0.556,
+            "h": 0.148
+          }
+        }
+      ]
+    },
+    {
+      "id": "whale-explain",
+      "image": "/course-assets/whale-snot-drones/3/page-three.svg",
+      "width": 900,
+      "height": 620,
+      "objects": [
+        {
+          "id": "sample-word",
+          "label": "sample",
+          "chinese": "样本",
+          "box": {
+            "x": 0.147,
+            "y": 0.497,
+            "w": 0.244,
+            "h": 0.116
+          }
+        },
+        {
+          "id": "dna-word",
+          "label": "DNA",
+          "chinese": "DNA",
+          "box": {
+            "x": 0.631,
+            "y": 0.497,
+            "w": 0.2,
+            "h": 0.116
+          }
+        }
+      ]
+    },
+    {
+      "id": "whale-retell",
+      "image": "/course-assets/whale-snot-drones/3/page-four.svg",
+      "width": 900,
+      "height": 620,
+      "objects": [
+        {
+          "id": "story-strip",
+          "label": "three pictures",
+          "chinese": "三幅示意图",
+          "box": {
+            "x": 0.04,
+            "y": 0.181,
+            "w": 0.92,
+            "h": 0.561
+          }
+        },
+        {
+          "id": "retell-prompt",
+          "label": "retell question",
+          "chinese": "复述问题",
+          "box": {
+            "x": 0.04,
+            "y": 0.771,
+            "w": 0.92,
+            "h": 0.142
+          }
+        }
+      ]
+    },
+    {
+      "id": "whale-chat",
+      "image": "/course-assets/whale-snot-drones/3/page-five.svg",
+      "width": 900,
+      "height": 620,
+      "objects": [
+        {
+          "id": "family-or-friends",
+          "label": "family or friends",
+          "chinese": "家人还是朋友",
+          "box": {
+            "x": 0.04,
+            "y": 0.561,
+            "w": 0.92,
+            "h": 0.197
+          }
+        },
+        {
+          "id": "recap-line",
+          "label": "lesson recap",
+          "chinese": "课堂回顾",
+          "box": {
+            "x": 0.04,
+            "y": 0.794,
+            "w": 0.92,
+            "h": 0.142
+          }
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "guess-the-mission",
+      "kind": "speak",
+      "pageId": "whale-look",
+      "targetId": "blow",
+      "english": "Hi, I'm Teeko. Look at the whale spray. Why do you think the drone is flying into it?",
+      "chinese": "猜猜无人机的任务",
+      "hint": "To take a photo, or to collect something?",
+      "expected": null,
+      "reading": {
+        "phase": "predict",
+        "passage": "A whale is breathing out. Look at the whale spray. Why fly a drone into it?",
+        "goal": "Make one prediction about the drone's job.",
+        "teacherNotes": "Greet briefly. Say 'look at the whale spray' and mark blow. Ask why the drone is flying into it. Accept any short guess. Leave thinking time. If silent, offer the hint once. Do not reveal the sample yet. Answer a short aside, then return to the guess. When the guess is in, invite 'next page'.",
+        "followUp": "What makes you think that?",
+        "marks": [
+          {
+            "objectId": "blow",
+            "speaker": "teacher",
+            "phrases": [
+              "Look at the whale spray",
+              "look at the whale spray",
+              "at the whale spray"
+            ]
+          },
+          {
+            "objectId": "drone",
+            "speaker": "teacher",
+            "phrases": [
+              "the drone is flying into it",
+              "the drone"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "meet-the-sample",
+      "kind": "speak",
+      "pageId": "whale-read",
+      "targetId": "dish",
+      "english": "Let's find out what the drone did. Look at the shallow dish under the drone.",
+      "chinese": "揭晓采样结果",
+      "hint": "The drone collected a sample of whale spray.",
+      "expected": null,
+      "reading": {
+        "phase": "read",
+        "passage": "Scientists flew a drone through whale spray. The drone collected a sample of whale spray. The sample held whale DNA. The scientists could collect it without bringing a boat close.",
+        "goal": "Hear the short passage and notice how the dish collected a sample.",
+        "teacherNotes": "Recall the learner's guess if they gave one. Say 'the shallow dish' and mark dish. Read the passage in short chunks. Do not turn the page yet; the next activity stays here. Answer a short aside, then return to the reading.",
+        "followUp": "What did you hear about the dish?",
+        "marks": [
+          {
+            "objectId": "dish",
+            "speaker": "teacher",
+            "phrases": [
+              "the shallow dish",
+              "shallow dish under the drone"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "say-the-sentence",
+      "kind": "speak",
+      "pageId": "whale-read",
+      "targetId": "sample-sentence",
+      "english": "Now you try. Can you say this sentence: The drone collected a sample of whale spray.",
+      "chinese": "说出采样这一句",
+      "hint": "The drone collected a sample of whale spray.",
+      "expected": null,
+      "reading": {
+        "phase": "read",
+        "passage": "The drone collected a sample of whale spray.",
+        "goal": "Say the sample sentence in English, or a short sentence with the same meaning.",
+        "teacherNotes": "Point to the sample sentence and say 'collected a sample of whale spray'. Invite the learner to say it, or use their own short words. Accept close versions. If silent, model the hint once and invite a repeat. Then invite 'next page'.",
+        "followUp": "Can you say it once more in your own words?",
+        "marks": [
+          {
+            "objectId": "sample-sentence",
+            "speaker": "teacher",
+            "phrases": [
+              "collected a sample of whale spray",
+              "a sample of whale spray"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "explain-sample",
+      "kind": "speak",
+      "pageId": "whale-explain",
+      "targetId": "sample-word",
+      "english": "A sample is a small amount to study. Look at the word sample.",
+      "chinese": "讲解 sample",
+      "hint": "A sample is a small amount to study.",
+      "expected": null,
+      "reading": {
+        "phase": "explain",
+        "passage": "A sample is a small amount to study.",
+        "goal": "Explain that a sample is a small amount scientists keep to study.",
+        "teacherNotes": "Say 'the word sample' and mark sample-word. Explain it as a small amount to study. Link it to the dish on the card. Accept a short repeat or the learner's own words. If silent, model the hint once. Stay on this page for DNA.",
+        "followUp": "Can you tell me what a sample is?",
+        "marks": [
+          {
+            "objectId": "sample-word",
+            "speaker": "teacher",
+            "phrases": [
+              "the word sample",
+              "a sample is a small amount"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "explain-dna",
+      "kind": "speak",
+      "pageId": "whale-explain",
+      "targetId": "dna-word",
+      "english": "This sample held whale DNA. DNA can tell scientists about the whale.",
+      "chinese": "讲解 DNA",
+      "hint": "DNA can tell scientists about the whale.",
+      "expected": null,
+      "reading": {
+        "phase": "explain",
+        "passage": "This sample held whale DNA. DNA can tell scientists about the whale.",
+        "goal": "Explain in simple words that DNA in the sample can tell scientists about the whale.",
+        "teacherNotes": "Say 'whale DNA' and mark dna-word. Keep it simple: DNA is information in the sample about the whale. Do not say the family question is already answered. If they ask about family, say we will talk about that next. If silent, model the hint. Then invite 'next page'.",
+        "followUp": "What can DNA tell scientists?",
+        "marks": [
+          {
+            "objectId": "dna-word",
+            "speaker": "teacher",
+            "phrases": [
+              "whale DNA",
+              "this sample held whale DNA"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "retell-the-story",
+      "kind": "speak",
+      "pageId": "whale-retell",
+      "targetId": "story-strip",
+      "english": "Look at the three pictures. Can you tell me what the drone collected, and why?",
+      "chinese": "用短句复述",
+      "hint": "The drone collected a sample of whale spray to study whale DNA.",
+      "expected": null,
+      "reading": {
+        "phase": "retell",
+        "passage": "What did the drone collect, and why?",
+        "goal": "Retell in short English what the drone collected and why.",
+        "teacherNotes": "Say 'the three pictures' and mark story-strip. Invite a short retell. Accept words or short sentences about a sample, spray, DNA, or not bringing a boat close. If silent, model the hint once and invite a repeat. Then invite 'next page'.",
+        "followUp": "Why did they want that sample?",
+        "marks": [
+          {
+            "objectId": "story-strip",
+            "speaker": "teacher",
+            "phrases": [
+              "the three pictures",
+              "three pictures"
+            ]
+          },
+          {
+            "objectId": "retell-prompt",
+            "speaker": "teacher",
+            "phrases": [
+              "what the drone collected, and why",
+              "What did the drone collect, and why?"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "talk-about-whale-families",
+      "kind": "listen",
+      "pageId": "whale-chat",
+      "targetId": "family-or-friends",
+      "english": "Whales search for food together. Do you think they are family, friends, or both?",
+      "chinese": "猜想鲸鱼的关系",
+      "hint": "I think they are family because they stay together.",
+      "expected": null,
+      "reading": {
+        "phase": "chat",
+        "passage": "Whales search for food together. Do you think they are family, friends, or both? Scientists are still studying this question. A drone collected a DNA sample from whale spray.",
+        "goal": "Share one idea and one reason, then recall the research in one short sentence.",
+        "teacherNotes": "Ask 'family, friends, or both' and mark family-or-friends. Accept family, friends, or both as a guess. If silent, offer the hint once. Say scientists are still studying it. Recap with 'a DNA sample from whale spray' and mark recap-line. Invite the learner to keep talking or finish.",
+        "followUp": "Why do you think so?",
+        "marks": [
+          {
+            "objectId": "family-or-friends",
+            "speaker": "teacher",
+            "phrases": [
+              "family, friends, or both",
+              "family or friends"
+            ]
+          },
+          {
+            "objectId": "recap-line",
+            "speaker": "teacher",
+            "phrases": [
+              "a DNA sample from whale spray",
+              "collected a DNA sample"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

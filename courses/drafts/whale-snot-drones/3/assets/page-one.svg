@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620">
+  <title>A drone flies in a whale spray</title>
+  <desc>A humpback whale breathes out a big spray from the top of its head. A small orange drone is flying in the spray.</desc>
+  <rect width="900" height="620" rx="28" fill="#fdf5e7"/>
+  <text x="48" y="84" fill="#362b20" font-family="Helvetica, Arial, sans-serif" font-size="42" font-weight="bold">A drone in the whale spray</text>
+  <rect x="40" y="400" width="820" height="72" rx="18" fill="#5aa3c9"/>
+  <path d="M70 428 q25 -10 50 0 t50 0 M200 448 q25 -10 50 0 t50 0 M620 436 q25 -10 50 0 t50 0 M760 452 q25 -10 50 0" fill="none" stroke="#b8dcef" stroke-width="3" stroke-linecap="round"/>
+  <path d="M200 400 C250 400 275 358 322 336 C372 312 412 310 450 328 C520 358 605 348 688 360 C728 368 758 350 805 400 Z" fill="#3d556b" stroke="#25384a" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M798 392 L850 366 L860 386 L818 400 Z" fill="#3d556b" stroke="#25384a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M798 392 L846 416 L818 400 Z" fill="#3d556b" stroke="#25384a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M605 348 L632 318 L652 358 Z" fill="#3d556b" stroke="#25384a" stroke-width="4" stroke-linejoin="round"/>
+  <ellipse cx="318" cy="350" rx="8" ry="5" fill="#1b2a38"/>
+  <ellipse cx="430" cy="326" rx="10" ry="5" fill="#1b2a38"/>
+  <circle cx="430" cy="318" r="14" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="422" cy="292" r="19" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="438" cy="266" r="22" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="414" cy="242" r="25" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="450" cy="234" r="27" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="408" cy="208" r="30" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="456" cy="200" r="32" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="432" cy="176" r="30" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="390" cy="184" r="22" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="478" cy="172" r="22" fill="#eaf6fc" stroke="#9cc7de" stroke-width="3"/>
+  <circle cx="430" cy="318" r="11" fill="#eaf6fc"/>
+  <circle cx="422" cy="292" r="16" fill="#eaf6fc"/>
+  <circle cx="438" cy="266" r="19" fill="#eaf6fc"/>
+  <circle cx="414" cy="242" r="22" fill="#eaf6fc"/>
+  <circle cx="450" cy="234" r="24" fill="#eaf6fc"/>
+  <circle cx="408" cy="208" r="27" fill="#eaf6fc"/>
+  <circle cx="456" cy="200" r="29" fill="#eaf6fc"/>
+  <circle cx="432" cy="176" r="27" fill="#eaf6fc"/>
+  <circle cx="390" cy="184" r="19" fill="#eaf6fc"/>
+  <circle cx="478" cy="172" r="19" fill="#eaf6fc"/>
+  <g stroke="#2b3440" stroke-width="4" stroke-linecap="round">
+    <line x1="456" y1="208" x2="486" y2="220"/>
+    <line x1="552" y1="208" x2="522" y2="220"/>
+    <line x1="456" y1="208" x2="456" y2="200"/>
+    <line x1="552" y1="208" x2="552" y2="200"/>
+  </g>
+  <ellipse cx="456" cy="198" rx="24" ry="5" fill="#9aa7b4" stroke="#2b3440" stroke-width="3"/>
+  <ellipse cx="552" cy="198" rx="24" ry="5" fill="#9aa7b4" stroke="#2b3440" stroke-width="3"/>
+  <rect x="478" y="210" width="52" height="22" rx="8" fill="#ed8745" stroke="#2b3440" stroke-width="3"/>
+  <circle cx="504" cy="221" r="4" fill="#2b3440"/>
+  <text x="48" y="548" fill="#c4561c" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="bold">Why fly a drone into the spray?</text>
+</svg>

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620">
+  <title>A sample from whale spray</title>
+  <desc>An orange drone carries a shallow dish that catches droplets from whale spray. A short English passage sits on the left.</desc>
+  <rect width="900" height="620" rx="28" fill="#fdf5e7"/>
+  <text x="48" y="76" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="40" font-weight="bold">A sample from whale spray</text>
+  <g fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="26">
+    <text x="48" y="148">Scientists flew a drone</text>
+    <text x="48" y="186">through whale spray.</text>
+    <text x="48" y="250">The drone collected a <tspan fill="#b34a1e" font-weight="bold">sample</tspan></text>
+    <text x="48" y="288">of whale spray.</text>
+    <text x="48" y="352">The sample held whale DNA.</text>
+    <text x="48" y="416">The scientists could collect it</text>
+    <text x="48" y="454">without bringing a boat close.</text>
+  </g>
+  <rect x="555" y="118" width="310" height="370" rx="26" fill="#e8f2f4"/>
+  <g transform="translate(710 268)">
+    <path d="M-110 -40 Q-52 -78 -30 -32 M28 -18 Q70 -52 112 -12" fill="none" stroke="#9dc7d5" stroke-width="4" stroke-linecap="round"/>
+    <ellipse cx="-92" cy="-82" rx="44" ry="8" fill="#809bab" stroke="#334c60" stroke-width="4"/>
+    <ellipse cx="92" cy="-82" rx="44" ry="8" fill="#809bab" stroke="#334c60" stroke-width="4"/>
+    <path d="M-92 -76 L-46 -50 M92 -76 L46 -50 M-22 -34 L-34 36 M22 -34 L34 36" fill="none" stroke="#334c60" stroke-width="5" stroke-linecap="round"/>
+    <rect x="-52" y="-62" width="104" height="34" rx="12" fill="#ed8745" stroke="#334c60" stroke-width="4"/>
+    <circle cx="0" cy="-45" r="4" fill="#2b3440"/>
+    <path d="M-58 48 Q-54 78 0 78 Q54 78 58 48Z" fill="#c3e0e9" stroke="#334c60" stroke-width="4"/>
+    <ellipse cy="48" rx="58" ry="14" fill="#f8fcfe" stroke="#334c60" stroke-width="4"/>
+    <path d="M0 14 Q-9 26 -9 32 Q-9 44 0 44 Q9 44 9 32 Q9 26 0 14Z" fill="#5aa3c9"/>
+    <circle cx="-26" cy="28" r="5" fill="#5aa3c9"/>
+    <circle cx="24" cy="22" r="4" fill="#5aa3c9"/>
+  </g>
+  <text x="710" y="458" fill="#334c60" font-family="Helvetica, Arial, sans-serif" font-size="20" font-weight="bold" text-anchor="middle">a shallow dish</text>
+</svg>
