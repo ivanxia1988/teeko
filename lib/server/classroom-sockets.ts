@@ -99,7 +99,7 @@ export type ClassroomSocketOptions = {
   sessionCookieName?:'teeko_session'|'teeko_lab';
   allowUpgrade?:(request:IncomingMessage)=>boolean;
   heartbeatMs?: number; startupMs?: number; closeMs?: number; utteranceSettleMs?: number; responseAckMs?: number;
-  gptOutputQuietMs?: number; gptOutputWaitMs?: number; gptMediaQuietMs?:number; gptAdvanceWaitMs?:number;silencePromptMs?:number;silencePromptEnabled?:boolean;responseProgressMs?:number;
+  gptOutputQuietMs?: number; gptOutputWaitMs?: number; gptMediaQuietMs?:number; gptAdvanceWaitMs?:number;silencePromptMs?:number;silencePromptEnabled?:boolean;responseProgressMs?:number;topicPresenceQuietMs?:number;
   audioClock?: PcmOutputClock;
   toolQueueNow?:()=>number;
   visualNow?:()=>number;
@@ -285,6 +285,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let silenceMuted=false,silenceActivity=0,silenceLastAudioAt=-Infinity,lastSilenceProbeAt=-Infinity;
     let thinkingSeconds=lease.thinkingSeconds??8;
     let silenceProbe:{id:string;playbackId:number;activity:number;scope:string;at:number;presence?:boolean}|null=null;
+    let presenceDrain:{playbackId:number;activity:number;scope:string;since:number}|null=null;
+    const presenceQuietMs=Number.isFinite(options.topicPresenceQuietMs)&&options.topicPresenceQuietMs!>0&&options.topicPresenceQuietMs!<=30000?options.topicPresenceQuietMs!:8000;
     let topicTeacherText='',topicHintSent=false;
     let topicInvitation:string|null=null,interruptedTopicInvitation:string|null=null;
     let topicCamera: {scope:string;observation:ClassroomVisionObservation;expiresAtMs:number}|null=null;
@@ -605,10 +607,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     };
     const fail = (code: ClassroomVoiceErrorCode = 'transport_error') => { void stop(code); };
     const outputPacer = new PcmOutputPacer({ send: audio => {
-      if(pcmHasVoice(Buffer.from(audio,'base64'))){if(!protocol)clearGptSpeechWait();playbackId++;audibleOutputs++;playbackConfirmedAt=-Infinity;silenceLastAudioAt=Date.now();silenceProbe=null;silence.teacherAudio(playbackId);}
+      if(pcmHasVoice(Buffer.from(audio,'base64'))){if(!protocol)clearGptSpeechWait();playbackId++;audibleOutputs++;playbackConfirmedAt=-Infinity;silenceLastAudioAt=Date.now();silenceProbe=null;presenceDrain=null;silence.teacherAudio(playbackId);}
       const observed=diagnosticSendAudio(audio),audible=pcmHasVoice(Buffer.from(audio,'base64'));const latencyMeasurementId=latency.sent(observed.span,audible);if(!latencyMeasurementId)latency.unknownAudio(audible);const sent=toClient({ type: 'audio', audio, sampleRate: 24000,playbackId,diagnosticSpanId:observed.span?.spanId??null,latencyMeasurementId,...(topicSpeechMark?{topicStreamId,topicStartSample:topicSentSamples}:{}) });topicSentSamples+=Buffer.byteLength(audio,'base64')/2;if(sent)audioDiagnostics.sent(Buffer.from(audio,'base64'));if(sent)for(const {span,bytes} of observed.touched.values()){diagnostic.audioSent(span,observed.queueMs);diagnostic.audioDrained(span,bytes);}const pointId=observed.span?pointSpans.get(observed.span.spanId):undefined;if(sent&&audible&&pointId)pointTrace(pointId,'audio_sent',undefined,observed.span);pumpVisual();queueQwenChalk();pumpQwenDeferredCue();pumpQwenChalkReference();pumpHandoff();return sent;
     }, onTiming:value=>audioDiagnostics.pacing(value), error: () => { fail('output_audio_failed'); } }, options.audioClock,lease.pageEntryCue?70_000:undefined);
-    const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;clearTopicTeacherTurn();diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();resetTopicMarker(latestSnapshot);playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
+    const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;presenceDrain=null;clearTopicTeacherTurn();diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();resetTopicMarker(latestSnapshot);playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
     function clearGptOutputGate() {
       if (!gptOutputGate) return;
       tracePlaybackHoldChange(null);
@@ -690,6 +692,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         ? 'The learner has completed a warm-up reply. Acknowledge what they actually said warmly, then ask one short, gentle social follow-up. Stay in the warm-up; do not start the lesson task or grade. Stop and listen.'
         : topicReply
         ? 'The learner has not heard your reply to the completed learner turn. Say a brief response aloud now, then stop and listen. Acknowledge their answer without another question or page instruction. If they need help, give one simple clue or example. The application controls transitions.'
+        : topicCameraPolicy&&!completeTopicInput&&stepIndex===0&&(topicWarmupRemaining??0)>0
+          ? `No complete learner answer was received. Stay in the relaxed warm-up. ${interruptedTopicInvitation?`Gently return to this social invitation: ${JSON.stringify(interruptedTopicInvitation)}.`:'Offer one easy choice about how their day is going, such as good or not so good.'} Do not start the lesson task, grade, or mention the camera. Then listen.`
         : topicCameraPolicy && !completeTopicInput
           ? `No complete learner answer was received. Give one brief hint for the current lesson question: ${JSON.stringify(interruptedTopicInvitation??objective)}. Then listen. Do not mention the camera or describe the learner.`
           : `Current objective: ${objective} Continue naturally from the learner's latest finished answer and the verified application state. Do not demand that they repeat a confirmed answer.`;
@@ -708,7 +712,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     }
     function clearGptSpeechWait(){if(gptFirstAudioTimer)clearTimeout(gptFirstAudioTimer);gptFirstAudioTimer=undefined;}
     function awaitGptSpeech(span:DiagnosticSpan,topicReplyAttempt?:TopicReplyAttempt,originalCue?:string){
-      clearGptSpeechWait();silence.drawing();silenceProbe=null;
+      clearGptSpeechWait();silence.drawing();silenceProbe=null;presenceDrain=null;
       const scope=currentKey(),activity=learnerActivity,turn=topicTurn;
       const progressMs=options.responseProgressMs??15000;
       const firstWindow=Math.ceil(progressMs/2);
@@ -2117,7 +2121,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       }
       const presence=!!topicIdle?.presenceDue;
       if(options.silencePromptEnabled===false&&!presence)return;
-      if(!silenceReady(presence)){silence.drawing();silenceProbe=null;return;}
+      if(!silenceReady(presence)){if(!silenceReady(true))presenceDrain=null;silence.drawing();silenceProbe=null;return;}
       if(playbackProbe||chalkPlayback?.id)return;
       const now=Date.now();
       if(silenceProbe&&now-silenceProbe.at>1500){silence.drawing();silenceProbe=null;}
@@ -2177,11 +2181,17 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         if(silenceProbe&&event.probeId===silenceProbe.id){
           const pending=silenceProbe;silenceProbe=null;
           const valid=Object.keys(event).length===allowed.length&&Object.keys(event).every(key=>allowed.includes(key))&&event.playbackId===pending.playbackId&&event.playbackId===playbackId&&event.running===true&&event.audiblePending===false&&Date.now()-pending.at<=1500&&pending.activity===silenceActivity&&pending.scope===diagnosticScope().scope;
-          if(!valid||!silenceReady(pending.presence)){silence.drawing();return;}
+          if(!valid||!silenceReady(pending.presence)){presenceDrain=null;silence.drawing();return;}
           void refreshConnection().then(()=>{
-            if(!silenceReady(pending.presence)||pending.activity!==silenceActivity||pending.playbackId!==playbackId||pending.scope!==diagnosticScope().scope||Date.now()-pending.at>1500){silence.drawing();return;}
+            if(!silenceReady(pending.presence)||pending.activity!==silenceActivity||pending.playbackId!==playbackId||pending.scope!==diagnosticScope().scope||Date.now()-pending.at>1500){presenceDrain=null;silence.drawing();return;}
+            const now=performance.now();
+            if(!presenceDrain||presenceDrain.playbackId!==pending.playbackId||presenceDrain.activity!==pending.activity||presenceDrain.scope!==pending.scope)presenceDrain={playbackId:pending.playbackId,activity:pending.activity,scope:pending.scope,since:now};
             if(pending.presence){
               if(!topicIdle?.presenceDue)return;
+              // A drained chunk can be a pause inside an ongoing reply. Require
+              // a stable browser drain window before adding another spoken cue.
+              if(now-presenceDrain.since<presenceQuietMs)return;
+              presenceDrain=null;
               topicIdle.presenceSent();
               journal({eventKey:`learner-presence:${randomUUID()}`,kind:'interaction',actor:'application',status:'requested',name:'learner_presence_prompt',details:{contextKey:currentKey(),state:'waiting_for_learner',durationMs:Math.round(topicIdle.elapsedMs)}});
               clearTopicCameraVoiceReference();

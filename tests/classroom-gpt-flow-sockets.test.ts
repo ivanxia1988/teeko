@@ -15,7 +15,7 @@ type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:strin
 const cameraJpeg=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
-async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean;manualAck?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number}){
+async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean;manualAck?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number;topicPresenceQuietMs?:number}){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
  const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined;
  let toolCalls=0,closed=0,warmupRemaining=idle?.topicWarmupRemaining;
@@ -521,7 +521,7 @@ test('a declarative reading invitation still receives a current-lesson silence h
 
 test('unanswered topics send bounded presence prompts then release the actual voice lease',async()=>{
  let now=0;
- const f=await fixture(false,undefined,false,'paper-glider',undefined,30,true,undefined,undefined,{topicPresenceMs:300,topicDisconnectMs:900,topicIdleNow:()=>now});
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,30,true,undefined,undefined,{topicPresenceMs:300,topicDisconnectMs:900,topicIdleNow:()=>now,topicPresenceQuietMs:30});
  const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
  const seen=new Set<Wire>();const receipts=setInterval(()=>{for(const p of f.down.filter(e=>e.type==='playback.probe'&&!seen.has(e))){seen.add(p);f.answerProbe(p);}},15);
  try{
@@ -620,7 +620,7 @@ test('camera replies wait for the current sharing reference acknowledgement',asy
 
 test('closing camera revokes unplayed audio but permits a fresh acknowledged presence reply',async()=>{
  let idleNow=0;
- const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,false,undefined,{description:'A red pencil is visible.'},{topicPresenceMs:100,topicDisconnectMs:10000,topicIdleNow:()=>idleNow});
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,false,undefined,{description:'A red pencil is visible.'},{topicPresenceMs:100,topicDisconnectMs:10000,topicIdleNow:()=>idleNow,topicPresenceQuietMs:30});
  const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
  try{
   f.client.send(JSON.stringify({type:'vision.start',generation:1}));
@@ -723,4 +723,58 @@ test('a separate quiet repeat after the teacher turn does not inherit its echo r
   assert.equal(f.down.some(e=>e.type==='error'),false);
   assert.equal(f.transcripts.length,1,'a separate follow-read inherited the old echo reference');
  }finally{if(mic)clearInterval(mic);await f.close();}
+});
+
+
+test('an empty recognition during warm-up resumes the social invitation without starting lesson content',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,undefined,undefined,{topicWarmupRemaining:2});
+ try{
+  f.teacherTranscript("You can just say good or bad, even one word is fine.");f.output(2300);
+  await waitFor(()=>f.down.some(e=>e.type==='audio'));
+  f.input(1900);await f.flush();f.input(0,12);f.output(0,650);
+  await waitFor(()=>f.sent.filter(e=>e.type==='session.commentary.append').length===2);
+  const cue=f.sent.filter(e=>e.type==='session.commentary.append').at(-1)?.content??'';
+  assert.match(cue,/warm-up/);
+  assert.doesNotMatch(cue,/current lesson question|Current objective/i);
+  assert.equal(f.transcripts.length,0);
+  assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
+ }finally{await f.close();}
+});
+
+test('presence waits through a resumed reply and its sentence gaps without extending the idle deadline',async()=>{
+ let now=0;
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,undefined,undefined,{topicWarmupRemaining:2,topicPresenceMs:300,topicDisconnectMs:900,topicIdleNow:()=>now,topicPresenceQuietMs:1800});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ const seen=new Set<Wire>();const receipts=setInterval(()=>{for(const p of f.down.filter(e=>e.type==='playback.probe'&&!seen.has(e))){seen.add(p);f.answerProbe(p);}},15);
+ try{
+  f.teacherTranscript('You can just say good or bad.');f.output(2200,100);
+  f.input(1900);await f.flush();
+  await waitFor(()=>f.sent.filter(e=>e.type==='session.commentary.append').length===2);
+  f.teacherTranscript('One word is fine.');f.output(2200,100);now=301;
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  assert.equal(f.journal.filter(e=>e.name==='learner_presence_prompt').length,0,'presence interrupted the resumed reply');
+  f.teacherTranscript('Take your time.');f.output(2200,100);
+  await new Promise(resolve=>setTimeout(resolve,1400));
+  assert.equal(f.journal.filter(e=>e.name==='learner_presence_prompt').length,0,'a sentence gap counted as the end of the teacher turn');
+  await waitFor(()=>f.journal.some(e=>e.name==='learner_presence_prompt'),'presence did not resume after stable playback drain');
+  assert.equal(f.transcripts.length,0);
+  now=901;
+  await waitFor(()=>f.released===1,'serializing prompts extended the unattended connection');
+  assert(f.journal.some(e=>e.name==='voice_closed'&&e.details?.errorCode==='learner_inactive'));
+ }finally{clearInterval(mic);clearInterval(output);clearInterval(receipts);await f.close();}
+});
+
+
+test('the idle deadline still releases a connection while presence is deferred behind teacher audio',async()=>{
+ let now=0;
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,undefined,undefined,{topicPresenceMs:300,topicDisconnectMs:900,topicIdleNow:()=>now,topicPresenceQuietMs:1800});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(2200),100);
+ try{
+  await waitFor(()=>f.down.some(e=>e.type==='audio'));now=301;
+  await new Promise(resolve=>setTimeout(resolve,350));
+  assert.equal(f.journal.some(e=>e.name==='learner_presence_prompt'),false);
+  now=901;await waitFor(()=>f.released===1);
+  assert(f.sent.some(e=>e.type==='session.close'));
+  assert(f.journal.some(e=>e.name==='voice_closed'&&e.details?.errorCode==='learner_inactive'));
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
 });
