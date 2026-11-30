@@ -41,11 +41,16 @@ const plural=(word:string)=>word.endsWith('y')?`${escape(word.slice(0,-1))}(?:y|
 
 /** These explicit requests need a response, not an automatic reading-task completion. */
 export function isReadingSupportRequest(text:string):boolean{
- const input=normalizeClassroomSpeech(text);
- if(/[?？]\s*$/.test(text)||/^(?:(?:can|could|would|will|do|does|did|is|are|was|were|have|has|should|may|might) (?:i|you|he|she|it|we|they|this|that|there|the|a|an)\b|(?:what|why|how|where|when|who|which)\b)/.test(input))return true;
- if(/^(?:i (?:don t|do not|won t|will not|can t|cannot) (?:want to )?(?:read|repeat|say|speak|try)|i (?:don t|do not) (?:know|understand)(?: it|this|that|yet)?$)/.test(input))return true;
- if(/^(?:(?:please )?(?:you (?:read|say)|read (?:it|this)|say (?:it|this))|(?:please )?(?:help(?: me)?|give me (?:a hint|more time)|wait)(?: please)?$|i need (?:help|a hint|more time)$|(?:this|it) is too (?:hard|difficult)$|too (?:hard|difficult)$|a hint(?: please)?$)/.test(input))return true;
- return /^(?:我不想(?:读|念|说|重复)|我(?:不会|没听懂|不懂|不知道)|(?:请)?你(?:来)?读|(?:请)?帮我(?:读|念)|(?:请)?给我(?:一个)?提示|等等|等一下)/.test(input);
+ // A quoted exercise is not a request; an independent request may follow an acknowledgment.
+ const unquoted=text.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|(?<![\p{L}\p{N}])'[^'\r\n]*'(?![\p{L}\p{N}])/gu,' ');
+ if(/[?？]\s*$/.test(unquoted))return true;
+ return unquoted.split(/[.!?。！？;；]+/u).some(sentence=>{
+  const input=normalizeClassroomSpeech(sentence);
+  if(/^(?:(?:can|could|would|will|do|does|did|is|are|was|were|have|has|should|may|might) (?:i|you|he|she|it|we|they|this|that|there|the|a|an)\b|(?:what|why|how|where|when|who|which)\b)/.test(input))return true;
+  if(/^(?:i (?:don t|do not|won t|will not|can t|cannot) (?:want to )?(?:read|repeat|say|speak|try)|i (?:don t|do not) (?:know|understand)(?: it|this|that|yet)?$)/.test(input))return true;
+  if(/^(?:(?:please )?(?:you (?:read|say)|read (?:it|this)|say (?:it|this))|(?:please )?(?:help(?: me)?|give me (?:a hint|more time)|wait)(?: please)?$|i need (?:help|a hint|more time)$|(?:this|it) is too (?:hard|difficult)$|too (?:hard|difficult)$|a hint(?: please)?$)/.test(input))return true;
+  return /^(?:我不想(?:读|念|说|重复)|我(?:不会|没听懂|不懂|不知道)|(?:请)?你(?:来)?读|(?:请)?帮我(?:读|念)|(?:请)?给我(?:一个)?提示|等等|等一下)/.test(input);
+ });
 }
 
 /** Conservative task evidence, separate from the tutor's unrestricted conversation. */

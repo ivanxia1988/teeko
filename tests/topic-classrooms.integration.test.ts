@@ -8,6 +8,7 @@ import {ClassroomService,DEFAULT_CLASSROOM_PREFERENCES} from '../lib/server/clas
 import {publishTrialCourses} from '../lib/server/course-catalog';
 import {loadTopicContent} from '../lib/server/topic-content';
 import {TOPIC_CATALOG,topicHistoryResponseSchema} from '../lib/topic-learning';
+import {teacherConfig} from './teacher-runtime-fixture';
 
 const database=process.env.TEST_DATABASE_URL;
 if(database){const url=new URL(database);if(!['127.0.0.1','localhost','[::1]'].includes(url.hostname)||!/test/.test(url.pathname))throw new Error('A loopback disposable test database is required.');}
@@ -58,6 +59,37 @@ test('topic warmup holds the first completed exchange and counts each valid inpu
  assert.equal((await service.teacherRuntime(owner,created.id)).state.topicWarmupReplies,2);
  assert.equal((await pool.query("SELECT count(*)::int AS count FROM teeko_classroom_transcripts WHERE classroom_id=$1 AND item_id='old-epoch'",[created.id])).rows[0].count,0);
  assert(next.epoch>lease.epoch);
+});
+
+test('a topic help request is saved and stays out of delayed answer assessment and retry state',{skip:!database},async t=>{
+ const {pool,owner}=await fixture(t);let assessed=0,beforeAssessment=0;
+ const service=new ClassroomService(pool,{assess:async()=>{assessed++;return{decision:'retry',confidence:'high',reason:'Synthetic answer check.',suggestedResponse:'Try again.',nextAction:'model'};}});
+ const classroom=await service.create(owner,'topic-robot',{...DEFAULT_CLASSROOM_PREFERENCES,provider:'openai'});
+ await pool.query('UPDATE teeko_classrooms SET teacher_config=$2,teaching_state=$3 WHERE id=$1',[classroom.id,JSON.stringify(teacherConfig),JSON.stringify({level:'starter',evidence:[],hints:{},digressionTurns:0,topicWarmupReplies:2})]);
+ const lease=await service.claim(owner,classroom.id),contextKey=`${classroom.id}:${lease.epoch}:0`;
+ const before=await service.get(owner,classroom.id);
+ const help='I am still here. Please give me a hint';
+ await service.receiveTranscript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'child',final:true,text:help,itemId:'compound-help',contextKey},undefined,{beforeAssessment:async()=>{beforeAssessment++;return true;},current:()=>true});
+ assert.equal(beforeAssessment,0,'support must not wait for teacher playback before being sent for grading');
+ assert.equal(assessed,0);
+ const journals=(await pool.query('SELECT kind,name,status FROM teeko_classroom_journal WHERE classroom_id=$1 AND correlation_id=$2',[classroom.id,'compound-help'])).rows;
+ assert(journals.some(row=>row.kind==='utterance'&&row.status==='recorded'));
+ assert.equal(journals.some(row=>row.name==='submit_spoken_answer'||row.name==='assessment_phase'),false);
+ assert.equal((await pool.query('SELECT text FROM teeko_classroom_transcripts WHERE classroom_id=$1 AND item_id=$2',[classroom.id,'compound-help'])).rows[0]?.text,help);
+ for(const name of ['submit_spoken_answer','delegate']){
+  const result=await service.tool(owner,classroom.id,lease.epoch,lease.ownerToken,name,{contextKey,answer:help,evidenceItemId:'compound-help'},undefined,{actor:'teacher',callId:`help-${name}`});
+  assert.equal(result.output.status,'conversation',name);
+  assert.equal(result.snapshot.revision,before.revision);
+  assert.equal(result.snapshot.stepIndex,before.stepIndex);
+  assert.deepEqual(result.snapshot.outcomes,[]);
+  assert.equal(result.snapshot.feedback,null);
+ }
+ assert.equal(assessed,0);
+ const runtime=await service.teacherRuntime(owner,classroom.id);
+ assert.deepEqual(runtime.state.hints,{});assert.equal(runtime.state.last,undefined);
+ assert.equal((await pool.query('SELECT count(*)::int AS count FROM teeko_teaching_decisions WHERE classroom_id=$1',[classroom.id])).rows[0].count,0);
+ await service.receiveTranscript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'child',final:true,text:'The picture gives me a hint about the robot.',itemId:'ordinary-answer',contextKey},undefined,{beforeAssessment:async()=>{beforeAssessment++;return true;},current:()=>true});
+ assert.equal(beforeAssessment,1,'mentioning hint in an answer is not a help request');assert.equal(assessed,1);
 });
 
 test('published topic courses are isolated and each new session starts from its first activity',{skip:!database},async t=>{

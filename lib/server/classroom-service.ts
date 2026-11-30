@@ -532,6 +532,7 @@ export class ClassroomService {
       const teacher=await this.teacherRuntime(accountId,id);
       if(teacher.state.lastWarmupItemId===itemId)return;
     }
+    if(isReadingStep(step)&&isReadingSupportRequest(event.text))return;
     if(topicTurn&&(!await topicTurn.beforeAssessment()||!topicTurn.current()))return;
     await this.tool(accountId,id,epoch,token,'submit_spoken_answer',{contextKey:event.contextKey,answer:event.text,evidenceItemId:itemId},authorize,{actor:'application',callId:itemId,currentReadingTurn:topicTurn?.current});
   }
@@ -679,6 +680,9 @@ export class ClassroomService {
     }else if(name==='skip'&&isOpenClassroomConversation(step)){output={status:'conversation',english:'This is already the open conversation. Change topic if the learner wants; they can tap the finish button when ready. Do not hang up or claim the session has ended.'};}
     else if(name==='skip'&&recent&&(classroomControl(recent.text)==='skip'||isReadingStep(step)&&readingNavigation(recent.text)!==null)){const next=isReadingStep(step)&&readingNavigation(recent.text)==='next';if(next)row.feedback=null;this.advance(row,course,next?'unassessed':'skipped');row.revision++;output={status:'confirmed',english:next?'The learner chose the next reading section. Record browsing only, with no correctness or mastery credit.':'The learner chose to skip. Respect the choice and continue with the next objective.'};}
     else if(name==='submit_spoken_answer'&&highlight){output=highlight.type==='clarify'?highlightClarification:{status:'conversation',english:'The learner requested a textbook mark. Do not grade that request or claim a mark was displayed without confirmation.'};}
+    else if(name==='submit_spoken_answer'&&isReadingStep(step)&&recent&&isReadingSupportRequest(recent.text)){
+      output={status:'conversation',english:'The learner asked for support, not an answer check. Respond to the request once and keep listening. If you already answered it, do not repeat the hint or the task question. Do not grade, record a retry, or advance.'};
+    }
     else if(name==='submit_spoken_answer'){
       const answer=typeof data.answer==='string'?normalize(data.answer):'';const evidence=recent?normalize(recent.text):'';
       if(semantic&&(semantic.contextKey!==data.contextKey||semantic.itemId!==recent?.item_id||this.now().getTime()-semantic.createdAt.getTime()>60000)){await this.save(db,row);return complete({status:'unavailable',english:'That response is obsolete. Listen to the learner’s latest meaning.'});}

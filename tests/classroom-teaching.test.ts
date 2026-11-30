@@ -86,6 +86,14 @@ test('explicit reading questions, refusal and help requests are not completion e
  for(const text of ['Can it fly?','Why do the wings bend?','I do not want to read.','I don’t want to repeat.','Please read it for me.','You read it.','Help me.','I need a hint.','I do not know.','I don’t understand.','This is too hard.','Wait.','Give me more time.','我不想读。','你来读。','帮我读一下。','给我提示。'])assert.equal(check(text),true,text);
  for(const text of ['It does not have legs.','It cannot walk.','Can fly and swim.','I do not want sharks, I want whales.','I want to learn how it flies.','A camera.','Fly.','我不想看鲨鱼，我想看鲸鱼。'])assert.equal(check(text),false,text);
 });
+test('a complete help sentence after an acknowledgment is support, not a mention of hint',()=>{
+ for(const text of ['I am still here. Please give me a hint','I am still here! I need a hint.','Yes, I am here; help me please.','我还在。请给我一个提示。']){
+  assert.equal(teaching.isReadingSupportRequest(text),true,text);
+ }
+ for(const text of ['The picture gives me a hint about potatoes.','A hint is a clue.','The character said, "Please give me a hint."','I read the sentence. “Please give me a hint.”','He wrote: \'Please give me a hint.\'','The words are “I need a hint.”']){
+  assert.equal(teaching.isReadingSupportRequest(text),false,text);
+ }
+});
 test('reading navigation distinguishes an explicit next from skip without matching a story',()=>{
  const navigation=(teaching as typeof teaching&{readingNavigation?:(text:string)=>'next'|'skip'|null}).readingNavigation;
  assert.equal(typeof navigation,'function');assert(navigation);
