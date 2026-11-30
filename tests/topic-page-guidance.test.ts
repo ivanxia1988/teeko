@@ -23,7 +23,7 @@ function contextGuidance(snapshot: Awaited<ReturnType<typeof gliderSnapshot>>): 
 
 test('a new topic offers spoken navigation at a taught page boundary', async () => {
   const snapshot = await gliderSnapshot(0);
-  const prompt = buildClassroomVoicePrompt(snapshot, 'gpt-live-1', null);
+  const prompt = buildClassroomVoicePrompt(snapshot, 'gpt-live-1', null, readTeachingState({topicWarmupReplies:2},'starter'));
   for (const text of [prompt.instructions, prompt.initialCue, contextGuidance(snapshot)]) {
     assert.ok(text);
     assert.match(text, /say "next page"/i);
@@ -94,7 +94,7 @@ test('GPT Live receives one usable teacher phrase for each authored mark on the 
     { objectId: step.targetId, speaker: 'teacher', phrases: ['lift along the fold', 'another phrase'] },
     { objectId: page.objects[1].id, speaker: 'learner', phrases: ['my secret observation'] },
   ];
-  const { instructions, initialCue } = buildClassroomVoicePrompt(snapshot, 'gpt-live-1', null);
+  const { instructions, initialCue } = buildClassroomVoicePrompt(snapshot, 'gpt-live-1', null, readTeachingState({topicWarmupReplies:2},'starter'));
   assert.match(instructions, /lift along the fold/);
   assert.match(instructions, /the application handles marking/i);
   assert.doesNotMatch(instructions, /another phrase|my secret observation/);
@@ -111,11 +111,12 @@ test('GPT Live receives one usable teacher phrase for each authored mark on the 
   assert.deepEqual(following.speechMarkGuidance, []);
 });
 
-test('the legacy robot keeps its dedicated highlight model and welcome cue', () => {
+test('the robot warms up before its dedicated highlight teaching cue', () => {
   const fixture = teacherSnapshot({ course: TOPIC_ROBOT_COURSE, stepIndex: 0 });
   const snapshot = { ...fixture, preferences: { ...fixture.preferences, provider: 'openai' as const } };
   const prompt = buildClassroomVoicePrompt(snapshot, 'gpt-live-1', null);
   assert.ok(prompt.highlightModel);
-  assert.match(prompt.initialCue, /wings/i);
+  assert.match(prompt.initialCue, /warm-up/i);
+  assert.match(buildClassroomVoicePrompt(snapshot,'gpt-live-1',null,readTeachingState({topicWarmupReplies:2},'starter')).initialCue,/wings/i);
   assert.equal(contextGuidance(snapshot), undefined);
 });

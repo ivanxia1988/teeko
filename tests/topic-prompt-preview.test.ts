@@ -13,13 +13,14 @@ import {bundledTopicContent} from '../lib/server/topic-content';
 const owner = 'e487b951-9846-4921-8cbe-446430defa8c';
 const ordinary = 'e487b951-9846-4921-8cbe-446430defa8d';
 
-test('packaged GPT opening and page change cues retain the current passage in the actual spoken byte budget',async()=>{
+test('packaged GPT warms up before teaching the current passage from preserved context',async()=>{
   const {courses}=await bundledTopicContent();
   const course=courses.find(course=>course.id==='whale-snot-drones');
   assert(course);
   const preview=await loadTopicPromptPreview(course.id,owner,[owner],async()=>({course,teacher:null}));
   assert(preview);
-  assert.match(spokenUpdate(preview.activities[0].opening), /Passage: A humpback whale/);
+  assert.match(spokenUpdate(preview.activities[0].opening), /warm-up/);
+  assert.match(preview.activities[0].instructions, /A humpback whale/);
   assert.match(preview.activities[1].advance ?? '', /Passage:.*58 samples from 26 whales/);
   assert.doesNotMatch(preview.activities[1].advance ?? '', /visible mark on "blow/);
 });
@@ -37,7 +38,7 @@ test('topic prompt preview only reads a published topic for an allowed signed in
   assert.equal(reads, 1);
   assert.equal(result?.activities.length, 5);
   assert.match(result!.activities[0].instructions, /Describe the machine and visibly point to wings/);
-  assert.match(result!.activities[0].opening, /Begin without waiting for the learner to speak/);
+  assert.match(result!.activities[0].opening, /Begin a relaxed warm-up/);
   assert.match(result!.activities[2].advance!, /This robot can fly and swim/);
   assert.equal(result!.silenceCue, spokenUpdate(CLASSROOM_SILENCE_CUE));
 });
