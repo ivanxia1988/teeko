@@ -49,7 +49,7 @@ function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boole
   return Response.json({ok:true,classroom:current});
  };
  const voiceFactory:import('../components/product/classroom.tsx').VoiceFactory=options=>{callbacks=options;return{async start(){starts++;if(behavior.holdConnect)return;current={...current,status:'active',revision:current.revision+1};if(behavior.readyFirst){options.onState('connected');options.onSnapshot(current);}else{options.onSnapshot(current);options.onState('connected');}},async stop(){stops++;if(behavior.waitForClose)await behavior.waitForClose;if(behavior.pauseOnStop)current={...current,status:'paused',revision:current.revision+1};options.onState('closed');},dispose(){disposes++;},setMuted(value){muted.push(value);},sendText(){},sendPoint(value:{contextKey:string;objectId:string}){points.push(value);return behavior.pointResult!==false;},chalkDisplayed(id){chalkReceipts.push(id);return true;},chalkExpired(id){chalkExpired.push(id);},sendInteraction(value){interactions.push(value);return true;},startVision(){visionStarts++;options.onVisionState?.({status:'starting',generation:visionStarts});return true;},stopVision(){visionStops++;options.onVisionState?.({status:'off',generation:visionStarts});}};};
- return{calls,muted,points,interactions,chalkReceipts,chalkExpired,chalk(value:import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null){callbacks?.onChalk?.(value);},voiceFactory,checkMicrophone:async()=>true,get visionStarts(){return visionStarts;},get visionStops(){return visionStops;},vision(value:import('../lib/classroom-vision').ClassroomVisionState){callbacks?.onVisionState?.(value);},get starts(){return starts;},get stops(){return stops;},get disposes(){return disposes;},disconnect(next:ClassroomSnapshot,state:'closed'|'error'='closed'){current=next;callbacks?.onState(state);},emit(next:ClassroomSnapshot){current=next;callbacks?.onSnapshot(next);},fail(next:ClassroomSnapshot){current=next;callbacks?.onFailure?.({code:'provider_error',message:'语音服务返回异常，课堂连接已停止，请重新连接。'});callbacks?.onError('语音服务返回异常，课堂连接已停止，请重新连接。');callbacks?.onState('error');}};
+ return{calls,muted,points,interactions,chalkReceipts,chalkExpired,chalk(value:import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null){callbacks?.onChalk?.(value);},voiceFactory,checkMicrophone:async()=>true,get visionStarts(){return visionStarts;},get visionStops(){return visionStops;},vision(value:import('../lib/classroom-vision').ClassroomVisionState){callbacks?.onVisionState?.(value);},get starts(){return starts;},get stops(){return stops;},get disposes(){return disposes;},disconnect(next:ClassroomSnapshot,state:'closed'|'error'='closed'){current=next;callbacks?.onState(state);},emit(next:ClassroomSnapshot){current=next;callbacks?.onSnapshot(next);},fail(next:ClassroomSnapshot,failure:import('../lib/classroom-voice-errors').ClassroomVoiceFailure={code:'provider_error',message:'语音服务返回异常，课堂连接已停止，请重新连接。'}){current=next;callbacks?.onFailure?.(failure);callbacks?.onError(failure.message);callbacks?.onState('error');}};
 }
 
 test('a topic classroom opened directly starts voice on a click without a separate mic check',async()=>{
@@ -647,4 +647,16 @@ test('ended classrooms expose source notes in a keyboard-accessible tab and only
  await waitFor(()=>check(screen.getByRole('tab',{name:'课堂表达'})));assert.equal(notesReads,0);assert.equal(f.starts,0);
  const summary=screen.getByRole('tab',{name:'本次小结'}),notes=screen.getByRole('tab',{name:'课堂表达'});assert.equal(summary.getAttribute('aria-selected'),'true');fireEvent.click(notes);
  await waitFor(()=>check(screen.getByText('这节课还没有可回看的表达参考。')));assert.equal(notesReads,1);assert.equal(notes.getAttribute('aria-selected'),'true');fireEvent.keyDown(notes,{key:'ArrowLeft'});assert.equal(summary.getAttribute('aria-selected'),'true');assert.equal(document.activeElement,summary);check(screen.getByRole('heading',{name:'本次完成'}));
+});
+
+ test('inactivity releases media and offers explicit resume without reporting a network failure',async()=>{
+ const f=fixture();render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone}/>);
+ await waitFor(()=>check(screen.getByRole('button',{name:'检查麦克风'})));await startCameraTestLesson();
+ f.fail({...snapshot,status:'paused',revision:2,connectionEpoch:1},{code:'learner_inactive',message:'有一会儿没收到你的回应，我先暂停了。准备好后可以继续，课堂进度会保留。'});
+ await waitFor(()=>check(screen.getByRole('heading',{name:'已暂停'})));
+ assert.equal(screen.queryByRole('heading',{name:'课堂连接中断'}),null);
+ check(screen.getByRole('alert').textContent?.includes('进度会保留'));
+ assert(f.disposes>0);assert(f.visionStops>0);assert.equal(f.starts,1);
+ fireEvent.click(screen.getByRole('button',{name:'继续上课'}));await waitFor(()=>check(screen.getByRole('button',{name:'开始上课'})));
+ assert.equal(f.starts,1);
 });
