@@ -94,6 +94,16 @@ test('a complete help sentence after an acknowledgment is support, not a mention
   assert.equal(teaching.isReadingSupportRequest(text),false,text);
  }
 });
+test('explicit reading support survives a same-word prefix restart in speech',()=>{
+ for(const text of [' I am still here. Please gi- give me a hint','Please he- help me.','Please GI- give me a hi- hint.','I ne- need more time.']){
+  assert.equal(teaching.isReadingSupportRequest(text),true,text);
+ }
+});
+test('prefix restarts do not turn quotes, negations or ordinary hint answers into support',()=>{
+ for(const text of ['I read the sentence. “Please gi- give me a hint.”','The character said, "Please gi- give me a hint."','Please do not gi- give me a hint.','I do not need a hi- hint.','The picture gi- gives me a hint about potatoes.','A hi- hint is a clue.','Please gift- give me a hint.','Please no- give me a hint.']){
+  assert.equal(teaching.isReadingSupportRequest(text),false,text);
+ }
+});
 test('reading navigation distinguishes an explicit next from skip without matching a story',()=>{
  const navigation=(teaching as typeof teaching&{readingNavigation?:(text:string)=>'next'|'skip'|null}).readingNavigation;
  assert.equal(typeof navigation,'function');assert(navigation);

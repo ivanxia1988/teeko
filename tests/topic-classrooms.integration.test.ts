@@ -61,14 +61,14 @@ test('topic warmup holds the first completed exchange and counts each valid inpu
  assert(next.epoch>lease.epoch);
 });
 
-test('a topic help request is saved and stays out of delayed answer assessment and retry state',{skip:!database},async t=>{
+for(const [description,help] of [['complete','I am still here. Please give me a hint'],['prefix restart',' I am still here. Please gi- give me a hint']]){
+test(`a topic help request (${description}) is saved and stays out of delayed answer assessment and retry state`,{skip:!database},async t=>{
  const {pool,owner}=await fixture(t);let assessed=0,beforeAssessment=0;
  const service=new ClassroomService(pool,{assess:async()=>{assessed++;return{decision:'retry',confidence:'high',reason:'Synthetic answer check.',suggestedResponse:'Try again.',nextAction:'model'};}});
  const classroom=await service.create(owner,'topic-robot',{...DEFAULT_CLASSROOM_PREFERENCES,provider:'openai'});
  await pool.query('UPDATE teeko_classrooms SET teacher_config=$2,teaching_state=$3 WHERE id=$1',[classroom.id,JSON.stringify(teacherConfig),JSON.stringify({level:'starter',evidence:[],hints:{},digressionTurns:0,topicWarmupReplies:2})]);
  const lease=await service.claim(owner,classroom.id),contextKey=`${classroom.id}:${lease.epoch}:0`;
  const before=await service.get(owner,classroom.id);
- const help='I am still here. Please give me a hint';
  await service.receiveTranscript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'child',final:true,text:help,itemId:'compound-help',contextKey},undefined,{beforeAssessment:async()=>{beforeAssessment++;return true;},current:()=>true});
  assert.equal(beforeAssessment,0,'support must not wait for teacher playback before being sent for grading');
  assert.equal(assessed,0);
@@ -91,6 +91,7 @@ test('a topic help request is saved and stays out of delayed answer assessment a
  await service.receiveTranscript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'child',final:true,text:'The picture gives me a hint about the robot.',itemId:'ordinary-answer',contextKey},undefined,{beforeAssessment:async()=>{beforeAssessment++;return true;},current:()=>true});
  assert.equal(beforeAssessment,1,'mentioning hint in an answer is not a help request');assert.equal(assessed,1);
 });
+}
 
 test('published topic courses are isolated and each new session starts from its first activity',{skip:!database},async t=>{
  const {service,pool,owner,other}=await fixture(t);

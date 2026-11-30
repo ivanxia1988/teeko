@@ -45,7 +45,8 @@ export function isReadingSupportRequest(text:string):boolean{
  const unquoted=text.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|(?<![\p{L}\p{N}])'[^'\r\n]*'(?![\p{L}\p{N}])/gu,' ');
  if(/[?？]\s*$/.test(unquoted))return true;
  return unquoted.split(/[.!?。！？;；]+/u).some(sentence=>{
-  const input=normalizeClassroomSpeech(sentence);
+  // ASR may keep a same-word restart ("gi- give"); normalize only this guard, not saved evidence.
+  const input=normalizeClassroomSpeech(sentence.replace(/\b([a-z]+)-\s+(?=\1[a-z]+\b)/gi,''));
   if(/^(?:(?:can|could|would|will|do|does|did|is|are|was|were|have|has|should|may|might) (?:i|you|he|she|it|we|they|this|that|there|the|a|an)\b|(?:what|why|how|where|when|who|which)\b)/.test(input))return true;
   if(/^(?:i (?:don t|do not|won t|will not|can t|cannot) (?:want to )?(?:read|repeat|say|speak|try)|i (?:don t|do not) (?:know|understand)(?: it|this|that|yet)?$)/.test(input))return true;
   if(/^(?:(?:please )?(?:you (?:read|say)|read (?:it|this)|say (?:it|this))|(?:please )?(?:help(?: me)?|give me (?:a hint|more time)|wait)(?: please)?$|i need (?:help|a hint|more time)$|(?:this|it) is too (?:hard|difficult)$|too (?:hard|difficult)$|a hint(?: please)?$)/.test(input))return true;
