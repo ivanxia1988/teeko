@@ -11,7 +11,7 @@ import {ROBOT_READING_COURSE} from '../lib/server/robot-reading-course';
 import {teacherSnapshot} from './teacher-runtime-fixture';
 import {captureClassroomToolState} from '../lib/classroom-tool-state';
 import type {ClassroomSnapshot} from '../lib/classroom-contract';
-type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:string;playbackId?:number;classroom?:ClassroomSnapshot;status?:string};
+type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:string;playbackId?:number;classroom?:ClassroomSnapshot;status?:string;objectId?:string};
 const cameraJpeg=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
@@ -29,7 +29,7 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
  const reference=()=>({...(warmupRemaining===undefined?{}:{topicWarmupRemaining:warmupRemaining}),snapshot:current,instructions:`Synthetic task ${current.stepIndex}.`});
  vendor.on('connection',socket=>{peer=socket;socket.on('message',raw=>{const event=JSON.parse(raw.toString()) as Wire;sent.push(event);if(event.type==='session.thinking.append'&&!camera?.manualAck)socket.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));if(event.type==='session.close')socket.send(JSON.stringify({type:'session.closed'}));});socket.send(JSON.stringify({type:'session.started',session:{id:'synthetic-gpt-flow'}}));});
  upHttp.listen(0,'127.0.0.1');await once(upHttp,'listening');const up=upHttp.address();assert(up&&typeof up!=='string');
- const lease:VoiceLease={id,epoch:1,provider:'openai',...reference(),...(camera?{observe:async()=>({visible:true,description:camera.description})}:{}),...(lab?{labCompletedSpeech:true as const}:{}),...(paceTopic?{continueTopicAfterSilence:async()=>{current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);}}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async (e,wait?: { beforeAssessment():Promise<boolean>; current():boolean })=>{if(e.role==='child'&&e.final){transcripts.push({text:e.text,contextKey:e.contextKey});if(warmupRemaining!==undefined&&warmupRemaining>0){warmupRemaining--;return;}if(paceTopic)void (async()=>{if(wait&&(!await wait.beforeAssessment()||!wait.current()))return;current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);})();}},tool:async(_name,_args,callId,request)=>{
+ const lease:VoiceLease={id,epoch:1,provider:'openai',...reference(),...(camera?{observe:async()=>({visible:true,description:camera.description})}:{}),...(lab?{labCompletedSpeech:true as const}:{}),...(paceTopic?{continueTopicAfterSilence:async()=>{current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);}}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async (e,wait?: { beforeAssessment():Promise<boolean>; current():boolean })=>{if(e.role==='child'&&e.final){transcripts.push({text:e.text,contextKey:e.contextKey});if(warmupRemaining!==undefined&&warmupRemaining>0){warmupRemaining--;current={...current,revision:current.revision+1};return;}if(paceTopic)void (async()=>{if(wait&&(!await wait.beforeAssessment()||!wait.current()))return;current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);})();}},tool:async(_name,_args,callId,request)=>{
    toolCalls++;
    if(!toolAdvance)return{output:{status:'conversation'},snapshot:current};
    assert(request);assert(callId);const before=captureClassroomToolState(current);assert(before.ok);
@@ -589,6 +589,49 @@ test('warm-up replies use persisted remaining turns before introducing the curre
   await waitFor(()=>f.sent.some(e=>e.content?.includes('finished the relaxed warm-up')));
   assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
  }finally{clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+test('the final warm-up reply holds an early native question and forwards one application invitation',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,undefined,{description:'',manualAck:true},{topicWarmupRemaining:1});
+ const mic=setInterval(()=>f.input(0),100);
+ const thinking=()=>f.sent.filter(e=>e.type==='session.thinking.append');
+ const commentary=()=>f.sent.filter(e=>e.type==='session.commentary.append');
+ const sentAudio=(sample:number)=>f.down.some(e=>e.type==='audio'&&Buffer.from(e.audio??'','base64').includes(Buffer.from([sample&255,sample>>8])));
+ try{
+  const originalThinking=thinking().length;
+  f.input(1800,3);await waitFor(()=>thinking().length>originalThinking);
+  const hold=thinking().at(-1)!;
+  f.ackThinking(hold);
+  f.transcript("Mm-hm. I don't know.");
+  await waitFor(()=>f.transcripts.length===1);
+  f.output(0,500);
+  await waitFor(()=>f.down.some(e=>e.type==='snapshot'&&e.classroom?.revision===2));
+  await f.flush();
+  const refreshed=thinking().slice(originalThinking+1);
+  assert(refreshed.length>0);
+  f.teacherTranscript(" Hmm, that's okay. The glider has two wings.",900);f.output(2400,200);
+  f.ackThinking(refreshed.at(-1)!);
+  f.output(0,400);f.teacherTranscript(' Do you like paper gliders?');f.output(0,100);
+  await f.flush();
+  assert.equal(commentary().length,1,'A late generated question must renew the observation of provider silence');
+  f.output(2400,200);f.output(0,500);
+  await waitFor(()=>commentary().length===2);
+  assert.match(hold.content??'',/wait for the next application commentary/i);
+  assert.match(refreshed.map(e=>e.content).join(''),/wait for the next application commentary/i);
+  assert.match(commentary().at(-1)?.content??'',/finished the relaxed warm-up/);
+  f.teacherTranscript(' Do you like paper gliders?');f.output(2200,200);f.output(0,500);
+  await waitFor(()=>sentAudio(2200));
+  assert.equal(sentAudio(2400),false,'The early native question was sent to the browser');
+  assert.equal(f.down.some(e=>e.type==='topic.mark'&&e.objectId==='wing'),false,'Held text marked the textbook');
+  await waitFor(()=>f.journal.filter(e=>e.name==='teacher_speech').length===2);
+  const teacher=f.journal.filter(e=>e.name==='teacher_speech');
+  assert.match(teacher[0].text??'',/Do you like paper gliders\?/);
+  assert.equal(teacher[0].details?.state,'warmup_playback_held');
+  assert.equal(teacher[0].details?.playback,'generated');
+  assert.equal(teacher[1].text?.trim(),'Do you like paper gliders?');
+  assert.equal(teacher[1].details?.state,undefined);
+  assert.equal(commentary().length,2);
+ }finally{clearInterval(mic);await f.close();}
 });
 
 test('fragmented quiet teacher echo is rejected at the complete-turn boundary',async()=>{

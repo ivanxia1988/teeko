@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classroomControl, requestedLearnerCamera, spokenReadingPageTurn, spokenTaskAttempt, topicTeacherInvitation } from '../lib/server/classroom-teaching.ts';
+import { classroomControl, matchesAuthoredRepeatPhrase, requestedLearnerCamera, spokenReadingPageTurn, spokenTaskAttempt, topicTeacherInvitation } from '../lib/server/classroom-teaching.ts';
 import { PICNIC_COURSE, PICNIC_COURSE_V1 } from '../lib/server/course-catalog.ts';
 import { classroomInstructions } from '../lib/server/classroom-runtime.ts';
 import type { ClassroomSnapshot } from '../lib/classroom-contract.ts';
@@ -79,6 +79,15 @@ test('tutor instruction permits a child-led tangent and does not treat a finishe
 test('reading activities never use picture-word fallback to infer understanding or participation',()=>{
  const step={id:'read-wing',kind:'speak',pageId:'reading',targetId:null,english:'Explain what helps the robot.',chinese:'说说翅膀的作用',hint:'Use a clue from the text.',expected:'wing',reading:{phase:'explain',passage:'A wing can change shape.',goal:'Explain one design clue.',teacherNotes:'Reading aloud is optional.',followUp:'How could that help?'}} as LessonStep;
  for(const text of ['wing','I can see a wing.','The wing can change shape.','Water.','Can it fly?'])assert.equal(spokenTaskAttempt(step,text,['wing','water','air']),'conversation',text);
+});
+test('only a complete short authored repeat phrase can bypass interpretation',()=>{
+ const repeat:LessonStep={id:'repeat-lunar-soil',kind:'speak',pageId:'read',targetId:null,english:'Listen and repeat lunar soil.',chinese:'跟读月壤',hint:'Listen first.',expected:null,reading:{phase:'read',passage:'Lunar soil. In lunar soil. Listen first, then say the words with me.',goal:'Hear and repeat the short phrase lunar soil.',teacherNotes:'Read slowly.',followUp:'Can you say lunar soil?'}};
+ for(const text of ['Lunar soil.','  LUNAR  soil! '])assert.equal(matchesAuthoredRepeatPhrase(repeat,text),true,text);
+ for(const text of ['soil','In lunar soil','Lunar soil 123','Lunar soil?','Not lunar soil.','Lunar soil. Can you say it again?','Can I skip lunar soil?','Lunar soil, lunar soil.',repeat.reading!.passage])assert.equal(matchesAuthoredRepeatPhrase(repeat,text),false,text);
+ assert.equal(matchesAuthoredRepeatPhrase({...repeat,id:'read-the-news'},'Lunar soil.'),false);
+ assert.equal(matchesAuthoredRepeatPhrase({...repeat,reading:{...repeat.reading!,phase:'explain'}},'Lunar soil.'),false);
+ const long='Scientists grew small plants in soil from the moon.';
+ assert.equal(matchesAuthoredRepeatPhrase({...repeat,reading:{...repeat.reading!,passage:long}},long),false);
 });
 test('explicit reading questions, refusal and help requests are not completion evidence',()=>{
  const check=(teaching as typeof teaching&{isReadingSupportRequest?:(text:string)=>boolean}).isReadingSupportRequest;

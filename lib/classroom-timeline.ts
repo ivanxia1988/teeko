@@ -123,6 +123,9 @@ function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
   if(event.details.state==='recovered'&&event.status==='confirmed')return item(event,'connection','语音连接已恢复',null,'配置和语音链路核验通过，不代表老师已开口。');
   if(event.status!=='failed')return null;
  }
+ if(event.name==='teacher_speech'&&event.actor==='teacher'&&event.details.state==='warmup_playback_held'){
+  return item(event,'connection','暖场播放暂缓期间生成的文字',event.text,'收到这段文字时，应用正在拦截语音输出。');
+ }
  if(event.kind==='utterance'&&(event.actor==='child'||event.actor==='teacher'))return item(event,event.actor,event.actor==='child'?'学生发言':'老师回复',event.text,event.actor==='teacher'?'播放未确认':event.details.source==='typed'?'文字输入。':null);
  if(isIssue(event))return item(event,'issue',issueTitle(event),null,event.details.visionErrorCode?visionErrorLabels[event.details.visionErrorCode]:event.name==='voice_provider_failure'&&event.details.action==='recovery_check'?'正在核验连接，尚未确认是否可以继续。':event.name==='voice_closed'&&event.details.errorCode?errorLabels[event.details.errorCode]??'具体原因尚未确认。':null);
  if(overlapReplyRequested(event))return item(event,'connection','已请求老师补答最新一句',null,'上一轮发生打断；这里记录的是补答请求，声音与播放结果另行记录。');

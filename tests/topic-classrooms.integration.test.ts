@@ -7,6 +7,7 @@ import {Pool} from 'pg';
 import {ClassroomService,DEFAULT_CLASSROOM_PREFERENCES} from '../lib/server/classroom-service';
 import {publishTrialCourses} from '../lib/server/course-catalog';
 import {loadTopicContent} from '../lib/server/topic-content';
+import {TOPIC_ROBOT_COURSE} from '../lib/server/topic-courses';
 import {TOPIC_CATALOG,topicHistoryResponseSchema} from '../lib/topic-learning';
 import {teacherConfig} from './teacher-runtime-fixture';
 
@@ -92,6 +93,66 @@ test(`a topic help request (${description}) is saved and stays out of delayed an
  assert.equal(beforeAssessment,1,'mentioning hint in an answer is not a help request');assert.equal(assessed,1);
 });
 }
+
+async function repeatFixture(t:TestContext){
+ const {pool,owner}=await fixture(t);let assessed=0;
+ const repeat={...TOPIC_ROBOT_COURSE.steps[2],id:'repeat-lunar-soil',reading:{...TOPIC_ROBOT_COURSE.steps[2].reading!,passage:'Lunar soil. In lunar soil. Listen first, then say the words with me.',goal:'Hear and repeat the short phrase lunar soil, without rushing the full sentence.'}};
+ const course={...TOPIC_ROBOT_COURSE,id:'moon-soil-potatoes',topic:{category:'science' as const,difficulty:'starter' as const},steps:[TOPIC_ROBOT_COURSE.steps[0],repeat,TOPIC_ROBOT_COURSE.steps[2]]};
+ await publishTrialCourses(pool,[course]);
+ const service=new ClassroomService(pool,{assess:async()=>{assessed++;return{decision:'retry',confidence:'high',reason:'Synthetic answer check.',suggestedResponse:'Try again.',nextAction:'model'};}});
+ const classroom=await service.create(owner,course.id,{...DEFAULT_CLASSROOM_PREFERENCES,provider:'openai'});
+ await pool.query('UPDATE teeko_classrooms SET teacher_config=$2 WHERE id=$1',[classroom.id,JSON.stringify(teacherConfig)]);
+ const lease=await service.claim(owner,classroom.id);
+ const start=await service.action(owner,classroom.id,{eventId:randomUUID(),expectedRevision:lease.snapshot.revision,type:'next'});
+ const event={role:'child' as const,final:true,text:'Lunar soil.',itemId:'repeat-1',contextKey:`${classroom.id}:${lease.epoch}:1`,source:'speech' as const};
+ const drainedTurn={beforeAssessment:async()=>true,current:()=>true};
+ const submit=(input:typeof event,gate=drainedTurn)=>service.receiveTranscript(owner,classroom.id,lease.epoch,lease.ownerToken,input,undefined,gate);
+ return{pool,owner,repeat,service,classroom,lease,start,event,submit,assessed:()=>assessed};
+}
+
+test('a finalized authored repeat advances once after playback drains without semantic assessment',{skip:!database},async t=>{
+ const {pool,owner,repeat,service,classroom,start,event,submit,assessed}=await repeatFixture(t);
+ await submit({...event,final:false,itemId:'partial'});
+ assert.equal((await service.get(owner,classroom.id)).stepIndex,start.stepIndex);
+ let enterGate!:()=>void,drain!:(drained:boolean)=>void;
+ const entered=new Promise<void>(resolve=>{enterGate=resolve;});
+ const playback=new Promise<boolean>(resolve=>{drain=resolve;});
+ const pending=submit(event,{beforeAssessment:()=>{enterGate();return playback;},current:()=>true});
+ try{
+  await entered;
+  assert.equal((await service.get(owner,classroom.id)).stepIndex,start.stepIndex);
+  assert.equal(assessed(),0);
+  assert.equal((await pool.query('SELECT text FROM teeko_classroom_transcripts WHERE classroom_id=$1 AND item_id=$2',[classroom.id,event.itemId])).rows[0]?.text,event.text);
+ }finally{drain(true);await pending;}
+ assert.equal(assessed(),0,'an exact finalized repeat must not wait for the reasoning model');
+ await submit(event);
+ const after=await service.get(owner,classroom.id);
+ assert.equal(after.stepIndex,start.stepIndex+1);
+ assert.deepEqual(after.outcomes,[...start.outcomes,{stepId:repeat.id,status:'unassessed'}]);
+ assert.equal(after.feedback,null);
+ const teaching=(await service.teacherRuntime(owner,classroom.id)).state;
+ assert.deepEqual(teaching.evidence,[]);assert.deepEqual(teaching.hints,{});assert.equal(teaching.last,undefined);
+ assert.equal((await pool.query('SELECT count(*)::int AS count FROM teeko_teaching_decisions WHERE classroom_id=$1',[classroom.id])).rows[0].count,0);
+});
+
+test('an authored repeat needs a valid playback receipt and the newest recorded input',{skip:!database},async t=>{
+ const {pool,owner,service,classroom,lease,start,event,submit,assessed}=await repeatFixture(t);
+ await submit({...event,itemId:'no-receipt'},{beforeAssessment:async()=>false,current:()=>true});
+ assert.equal((await service.get(owner,classroom.id)).stepIndex,start.stepIndex);
+ await submit({...event,itemId:'superseded'},{
+  beforeAssessment:async()=>{
+   await service.transcript(owner,classroom.id,lease.epoch,lease.ownerToken,{...event,itemId:'newer-input',text:'Can you tell me what this means?'});
+   return true;
+  },
+  current:()=>true,
+ });
+ const after=await service.get(owner,classroom.id);
+ assert.equal(after.stepIndex,start.stepIndex);
+ assert.deepEqual(after.outcomes,start.outcomes);
+ assert.equal(assessed(),0);
+ const evidence=(await pool.query("SELECT item_id,consumed FROM teeko_classroom_transcripts WHERE classroom_id=$1 ORDER BY item_id",[classroom.id])).rows;
+ assert.deepEqual(evidence.map(row=>[row.item_id,row.consumed]),[['newer-input',false],['no-receipt',false],['superseded',false]]);
+});
 
 test('published topic courses are isolated and each new session starts from its first activity',{skip:!database},async t=>{
  const {service,pool,owner,other}=await fixture(t);

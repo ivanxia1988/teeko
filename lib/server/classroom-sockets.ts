@@ -269,7 +269,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let gptAdvance:GptAdvance|null=null,gptAdvanceTimer:ReturnType<typeof setTimeout>|undefined;
     let gptFirstAudioTimer:ReturnType<typeof setTimeout>|undefined;
     type TopicReplyAttempt='initial'|'retry';
-    type GptOutputGate={ackId?:string;acknowledged:boolean;lastOutputAt:number;quietMs:number;deadline:ReturnType<typeof setTimeout>;reportedReasons?:Set<GptAudioGateHoldReason>};
+    type GptOutputGate={ackId?:string;acknowledged:boolean;lastOutputAt:number;quietMs:number;waitsForWarmupCommentary:boolean;deadline:ReturnType<typeof setTimeout>;reportedReasons?:Set<GptAudioGateHoldReason>};
+    const warmupHoldCue='Listen quietly through the learner’s warm-up reply. Wait for the next application commentary before speaking. Do not ask, repeat, or begin the lesson on your own.';
     const topicCameraPolicy = isTopicGptConnection(lease);
     const topicIdle=topicCameraPolicy?new ClassroomTopicInactivity(options.topicIdleNow,{presenceMs:options.topicPresenceMs,disconnectMs:options.topicDisconnectMs}):null;
     let topicWarmupRemaining=lease.topicWarmupRemaining;
@@ -399,15 +400,17 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       return{span:!unknown&&!bytes&&touched.size===1?touched.values().next().value!.span:undefined,touched,queueMs:queuedAt===undefined?undefined:performance.now()-queuedAt};
     }
     function diagnosticClearAudio(){diagnosticStream=undefined;gptLatencyResponse=undefined;latency.cancelReplies();diagnostic.interrupt();for(const part of diagnosticAudio)diagnostic.responseDone(part.span,true);diagnosticAudio.length=0;}
-    let teacherText='',teacherTextKey=currentKey(),teacherTextSnapshot=latestSnapshot,teacherTextTimer:ReturnType<typeof setTimeout>|undefined;
+    let teacherText='',teacherTextKey=currentKey(),teacherTextSnapshot=latestSnapshot,teacherTextWarmupHeld=false,teacherTextTimer:ReturnType<typeof setTimeout>|undefined;
     const flushTeacherText=()=>{
       if(teacherTextTimer)clearTimeout(teacherTextTimer);teacherTextTimer=undefined;
       if(!teacherText)return;
       const captured=captureClassroomTranscript(teacherTextSnapshot,{id:randomUUID(),receivedAtMs:Date.now()},{role:'teacher',text:teacherText,final:true,itemId:randomUUID(),contextKey:teacherTextKey,source:'speech'},'openai');
-      if(captured.accepted&&captured.event.type==='transcript.final')journal({eventKey:`teacher:${captured.event.id}`,kind:'utterance',actor:'teacher',status:'recorded',name:'teacher_speech',text:captured.event.payload.text,details:{source:'speech',contextKey:teacherTextKey,boundary:'application_segment',playback:'generated'}});teacherText='';
+      if(captured.accepted&&captured.event.type==='transcript.final')journal({eventKey:`teacher:${captured.event.id}`,kind:'utterance',actor:'teacher',status:'recorded',name:'teacher_speech',text:captured.event.payload.text,details:{source:'speech',contextKey:teacherTextKey,boundary:'application_segment',playback:'generated',...(teacherTextWarmupHeld?{state:'warmup_playback_held'}:{})}});teacherText='';
     };
     const generatedTeacherText=(delta:string)=>{
-      if(teacherText&&teacherTextKey!==currentKey())flushTeacherText();if(!teacherText)teacherTextSnapshot=latestSnapshot;teacherTextKey=currentKey();
+      const warmupHeld=gptOutputGate?.waitsForWarmupCommentary===true;
+      if(teacherText&&(teacherTextKey!==currentKey()||teacherTextWarmupHeld!==warmupHeld))flushTeacherText();
+      if(!teacherText)teacherTextSnapshot=latestSnapshot;teacherTextKey=currentKey();teacherTextWarmupHeld=warmupHeld;
       let remaining=delta;
       while(remaining){const length=Math.min(6000-teacherText.length,remaining.length);teacherText+=remaining.slice(0,length);remaining=remaining.slice(length);if(teacherText.length===6000)flushTeacherText();}
       if(teacherTextTimer)clearTimeout(teacherTextTimer);teacherTextTimer=setTimeout(flushTeacherText,800);teacherTextTimer.unref?.();
@@ -614,6 +617,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;presenceDrain=null;clearTopicTeacherTurn();diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();resetTopicMarker(latestSnapshot);playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
     function clearGptOutputGate() {
       if (!gptOutputGate) return;
+      if(teacherTextWarmupHeld)flushTeacherText();
       tracePlaybackHoldChange(null);
       clearTimeout(gptOutputGate.deadline); gptOutputGate = undefined;
     }
@@ -688,7 +692,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       const completeTopicInput=latestLearnerInput?.contextKey===currentKey()&&latestLearnerInput.activity===learnerActivity;
       if(topicCameraPolicy&&!completeTopicInput&&!authoredCameraActivity())clearTopicCameraVoiceReference();
       const cue=topicReply&&stepIndex===0&&latestLearnerInput?.warmup&&topicWarmupRemaining===0
-        ? `The learner has finished the relaxed warm-up. Acknowledge their latest social reply without grading or treating it as a lesson answer. Do not greet or introduce yourself again; skip any greeting in the activity text. Now introduce the current lesson idea briefly and ask one easy question about it: ${objective}. Stay on this activity and listen.`
+        ? `The learner has finished the relaxed warm-up. This is your cue to speak. Briefly acknowledge their social reply, introduce the current lesson idea, and ask one easy question once. Skip greetings and grading. Stay on this activity and wait for their answer. Lesson idea: ${objective}`
         : topicReply&&stepIndex===0&&(topicWarmupRemaining??0)>0
         ? 'The learner has completed a warm-up reply. Acknowledge what they actually said warmly, then ask one short, gentle social follow-up. Stay in the warm-up; do not start the lesson task or grade. Stop and listen.'
         : topicReply
@@ -700,12 +704,12 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           : `Current objective: ${objective} Continue naturally from the learner's latest finished answer and the verified application state. Do not demand that they repeat a confirmed answer.`;
       append('commentary',cue,null,diagnosticSpeech,topicReply?'initial':undefined);
     }
-    function gateGptOutput() {
+    function gateGptOutput(waitsForWarmupCommentary=false) {
       if (protocol) return;
       clearGptSpeechWait();
       clearPlayback();
-      if (!gptOutputGate) gptOutputGate = { acknowledged: false, quietMs: 0, lastOutputAt: Date.now(), deadline: setTimeout(() => { void stop('audio_sync_timeout'); }, options.gptOutputWaitMs ?? 30000) };
-      else { gptOutputGate.acknowledged = false; gptOutputGate.quietMs = 0; gptOutputGate.lastOutputAt = Date.now(); }
+      if (!gptOutputGate) gptOutputGate = { acknowledged: false, quietMs: 0, lastOutputAt: Date.now(), waitsForWarmupCommentary, deadline: setTimeout(() => { void stop('audio_sync_timeout'); }, options.gptOutputWaitMs ?? 30000) };
+      else { gptOutputGate.acknowledged = false; gptOutputGate.quietMs = 0; gptOutputGate.lastOutputAt = Date.now(); gptOutputGate.waitsForWarmupCommentary=waitsForWarmupCommentary; }
       tracePlaybackHoldChange(gptOutputHoldReason(gptOutputGate));
     }
     function bindGptOutputAck(id: string | false) {
@@ -1092,7 +1096,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       toClient({ type: 'snapshot', classroom: snapshot });
       const step = snapshot.course.steps[snapshot.stepIndex];
       if (protocol) enqueueQwen({ type: 'context', instructions });
-      else bindGptOutputAck(append('thinking',gptClassroomContextText(snapshot,currentKey(),teachingGuidance)));
+      else {
+        const contextText=gptClassroomContextText(snapshot,currentKey(),teachingGuidance);
+        bindGptOutputAck(append('thinking',gptOutputGate?.waitsForWarmupCommentary?`${contextText}\n${warmupHoldCue}`:contextText));
+      }
       // Native same-task tools own their continuation; the synchronous refresh
       // must not replace its queued spoken prefix with a second feedback cue.
       if(cue&&taskChanged&&startGuidePage()){pumpVisual();return;}
@@ -1533,8 +1540,9 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         gptInputQuietMs = 0;
         if (!gptChildSpeaking) {
           if(topicCameraPolicy&&topicInvitation)interruptedTopicInvitation=topicInvitation;
-          flushTeacherText();gptChildSpeaking = true; gateGptOutput();
-          bindGptOutputAck(append('thinking', 'The learner is speaking now. Listen without speaking over them. Resume only after their answer is finished.'));
+          const holdWarmup=topicCameraPolicy&&stepIndex===0&&(topicWarmupRemaining??0)>0;
+          flushTeacherText();gptChildSpeaking = true; gateGptOutput(holdWarmup);
+          bindGptOutputAck(append('thinking',holdWarmup?warmupHoldCue:'The learner is speaking now. Listen without speaking over them. Resume only after their answer is finished.'));
         }
         if (!voicedMs) utteranceKey = currentKey();
         voicedMs += 100; silentMs = 0;
@@ -1901,6 +1909,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           record(event.type === 'session.input_transcript.delta' ? 'child' : 'teacher', event.delta, false);
           if (event.type === 'session.output_transcript.delta') {
             generatedTeacherText(event.delta);
+            // A native fragment can follow a short pause in the continuous stream.
+            if(gptOutputGate?.waitsForWarmupCommentary)gptOutputGate.quietMs=0;
             if((pacedTopic()||topicCameraPolicy)&&!gptOutputGate){
               const text=topicTeacherText+event.delta;
               const invitation=topicTeacherInvitation(text);
@@ -1950,7 +1960,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             // Lab transcripts are checked once at the measured speech boundary.
             if(lease.labCompletedSpeech)return;
             if(pacedTopic()){
-              append('thinking','The application checks the completed learner turn separately. Respond briefly to the current learner and let the application control transitions.',delegationId);return;
+              append('thinking',gptOutputGate?.waitsForWarmupCommentary?warmupHoldCue:'The application checks the completed learner turn separately. Respond briefly to the current learner and let the application control transitions.',delegationId);return;
             }
             if(latestLearnerInput?.review&&applicationReviewSequence===inputSequence&&applicationReviewActivity===learnerActivity){append('thinking','This completed review request already has an application check in progress or settled. Do not start a second read; use only its verified result and listen to the current learner.',delegationId);return;}
             if (pendingDelegations.size >= 3) { append('thinking', 'Wait for the learner to finish the current answer. No completed answer has been confirmed.', delegationId); return; }

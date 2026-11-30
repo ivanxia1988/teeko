@@ -28,6 +28,17 @@ test('timeline shows conversation but hides normal diagnostic, heartbeat, board 
  assert.equal(result[1].category,'teacher');assert.equal(result[1].note,'播放未确认');
 });
 
+test('a generated warm-up fragment held by the output gate is shown separately from a teacher reply',()=>{
+ const rows=buildClassroomTimeline([
+  event('1',{kind:'utterance',actor:'teacher',name:'teacher_speech',text:'Do you like potatoes?'},{playback:'generated',state:'warmup_playback_held'}),
+  event('2',{kind:'utterance',actor:'teacher',name:'teacher_speech',text:'Do you like potatoes?'},{playback:'generated'}),
+ ]);
+ assert.equal(rows[0].category,'connection');
+ assert.match(rows[0].title,/暖场.*暂缓/);
+ assert.equal(rows[0].events[0].text,'Do you like potatoes?');
+ assert.equal(rows[1].title,'老师回复');
+});
+
 test('one explicitly correlated tool lifecycle becomes one action with actual application result',()=>{
  const result=buildClassroomTimeline([
   event('1',{kind:'tool',actor:'teacher',name:'highlight_objects',status:'requested',correlationId:'call-1'},{objectIds:['banana']}),

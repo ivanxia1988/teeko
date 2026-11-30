@@ -54,6 +54,15 @@ export function isReadingSupportRequest(text:string):boolean{
  });
 }
 
+export function matchesAuthoredRepeatPhrase(step:LessonStep,text:string):boolean{
+ if(!isReadingStep(step)||step.kind!=='speak'||step.reading.phase!=='read'||!step.id.startsWith('repeat-'))return false;
+ if(classroomControl(text)||readingNavigation(text)||isReadingSupportRequest(text))return false;
+ const normalizePhrase=(value:string)=>value.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim();
+ // In authored repeat activities the first passage phrase is the short model to echo.
+ const phrase=normalizePhrase(step.reading.passage.trim().split(/[.!?。！？](?:\s|$)|[\r\n]/u,1)[0]);
+ return !!phrase&&phrase.split(' ').length<8&&normalizePhrase(text)===phrase;
+}
+
 /** Conservative task evidence, separate from the tutor's unrestricted conversation. */
 export function spokenTaskAttempt(step:LessonStep,text:string,words:string[]):'correct'|'retry'|'conversation'{
  if(isReadingStep(step))return 'conversation';
