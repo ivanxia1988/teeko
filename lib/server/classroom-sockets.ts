@@ -1414,7 +1414,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         completedSpeech = { contextKey: key, itemId, used: navigation };
         // The persisted transcript already applies this explicit navigation.
         if(navigation)return;
-        resumeGptOutput();
+        if(topic)resumeGptOutput();
         // The lab dispatches one application check for a completed utterance.
         if(lease.labCompletedSpeech&&!classroomControl(text)){
           const pending:LabSpeech={itemId};labSpeech=pending;completedSpeech.used=true;
@@ -2128,7 +2128,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         else if(!protocol||requestedClassroomReview(text))scheduleApplicationDelegation(randomUUID(),itemId,contextKey,null,text);
         else void transcriptChain.then(()=>{if(!stopped&&contextKey===currentKey())enqueueQwen({type:'user_text',text},false,undefined,false,diagnostic.lookup('input',itemId));});
       } else if (event.type === 'mute' && typeof event.muted === 'boolean') {
-        if(event.muted){latency.cancelAll('muted');labVisual?.reset('muted');if(pacedTopic()){cancelTopicTurn();if(voicedMs)resetUtterance();}}silenceMuted=event.muted;silence.drawing();silenceActivity++;silenceProbe=null;
+        if(event.muted){latency.cancelAll('muted');labVisual?.reset('muted');if(pacedTopic()){cancelTopicTurn();if(voicedMs){resetUtterance();gptChildSpeaking=false;}}}silenceMuted=event.muted;silence.drawing();silenceActivity++;silenceProbe=null;
         if(!protocol){send(upstream, { type: event.muted ? 'session.input_audio.mute' : 'session.input_audio.unmute', event_id: eventId() });resumeGptOutput();pumpGptAdvance();}
       }
     });
