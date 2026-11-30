@@ -7,10 +7,11 @@ import { TOPIC_ROBOT_COURSE } from '../lib/server/topic-courses';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/topics' });
 for (const key of ['window', 'self', 'document', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'MouseEvent', 'MutationObserver', 'getComputedStyle', 'navigator']) Object.defineProperty(globalThis, key, { value: (dom.window as unknown as Record<string, unknown>)[key], configurable: true });
-const { render, screen, fireEvent, cleanup, waitFor } = await import('@testing-library/react');
+const { render, screen, fireEvent, cleanup, waitFor, act } = await import('@testing-library/react');
 const { TopicCatalog } = await import('../components/topics/topic-catalog');
 const { TopicDetail } = await import('../components/topics/topic-detail');
 const { TopicProfile } = await import('../components/topics/topic-profile');
+const { discardTopicVoiceStart, takeTopicVoiceStart, closeTopicVoiceStart } = await import('../lib/topic-voice-start');
 
 const id = '10000000-0000-4000-8000-000000000001';
 const user = { id: 'learner', email: 'learner@example.com', profileComplete: true };
@@ -26,6 +27,8 @@ const emptyHistory = { records: [], nextCursor: null, activeClassroom: null };
 const historyRecord = { id, courseId: 'topic-robot', courseTitle: '会飞又会游的机器人', startedAt: '2026-11-21T00:00:00Z', endedAt: '2026-11-21T00:04:15Z', elapsedSeconds: 255, endReason: 'manual', adviceStatus: 'ready', noteCount: 1 };
 beforeEach(() => {
   calls = [];
+  Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: class { async resume() {} async close() {} } });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [] }) } });
   handler = ({ path }) => {
     if (path.endsWith('/auth/state')) return ok({ user: null, flow: null });
     if (path.endsWith('/topics')) return ok({ topics: TOPIC_CATALOG });
@@ -41,7 +44,7 @@ beforeEach(() => {
     calls.push(call); return handler(call);
   };
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); discardTopicVoiceStart(id); });
 after(() => dom.window.close());
 
 test('public catalog reads published topics, filters them, and never creates a classroom or opens devices', async () => {
@@ -107,6 +110,69 @@ test('the authorized preview leads with the wire registration and preserves each
   assert(calls.every(call => call.method === 'GET' && !call.path.includes('prompt')));
 });
 
+test('a returning learner uses account saved preferences and requests the microphone once from the start click', async () => {
+  const paths: string[] = [];
+  const original = handler;
+  let requests = 0, resumed = 0;
+  Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: class { async resume() { resumed++; } async close() {} } });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async (constraints: MediaStreamConstraints) => {
+    assert.equal(resumed, 1);
+    assert.equal(constraints.video, false);
+    requests++;
+    return { getTracks: () => [] };
+  } } });
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : original(call);
+  render(<TopicDetail topicId="topic-robot" navigate={path => paths.push(path)}/>);
+  const start = await screen.findByRole('button', { name: '开始上课' });
+  await waitFor(() => assert.equal(start.hasAttribute('disabled'), false));
+  assert.equal(requests, 0);
+  assert.equal(screen.queryByLabelText('语音老师'), null);
+  fireEvent.click(start);
+  assert.equal(requests, 1);
+  fireEvent.click(start);
+  await waitFor(() => assert.deepEqual(paths, [`/topics/classroom/${id}`]));
+  assert.equal(requests, 1);
+  const media = takeTopicVoiceStart(id);
+  assert.equal(Boolean(media), true);
+  if (media) closeTopicVoiceStart(media);
+  assert.equal(takeTopicVoiceStart(id), undefined);
+  assert(!calls.some(call => call.path.endsWith('/preferences')));
+  assert.deepEqual(calls.filter(call => call.path.endsWith('/classrooms')).map(call => call.body), [{ courseId: 'topic-robot' }]);
+});
+
+test('microphone permission denial offers recovery without allocating a classroom', async () => {
+  const original = handler;
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : original(call);
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => {
+    throw new DOMException('vendor permission string', 'NotAllowedError');
+  } } });
+  render(<TopicDetail topicId="topic-robot" navigate={() => { assert.fail('must not navigate'); }}/>);
+  const start = await screen.findByRole('button', { name: '开始上课' });
+  await waitFor(() => assert.equal(start.hasAttribute('disabled'), false));
+  fireEvent.click(start);
+  await waitFor(() => assert.match(screen.getByRole('alert').textContent ?? '', /请允许浏览器使用麦克风/));
+  assert(!calls.some(call => call.path.endsWith('/classrooms')));
+  assert(!start.hasAttribute('disabled'));
+});
+
+test('leaving while the microphone permission is pending closes any late stream', async () => {
+  const original = handler;
+  let complete!: (stream: MediaStream) => void;
+  let tracksStopped = 0, contextsClosed = 0;
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : original(call);
+  Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: class { async resume() {} async close() { contextsClosed++; } } });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: () => new Promise<MediaStream>(resolve => { complete = resolve; }) } });
+  const detail = render(<TopicDetail topicId="topic-robot" navigate={() => assert.fail('cannot navigate after leaving')}/>);
+  const start = await screen.findByRole('button', { name: '开始上课' });
+  await waitFor(() => assert.equal(start.hasAttribute('disabled'), false));
+  fireEvent.click(start);
+  detail.unmount();
+  assert.equal(contextsClosed, 1);
+  await act(async () => complete({ getTracks: () => [{ stop() { tracksStopped++; } }] } as unknown as MediaStream));
+  assert.equal(tracksStopped, 1);
+  assert(!calls.some(call => call.path.endsWith('/classrooms')));
+});
+
 test('a new account saves its profile before reading classroom preferences and starts the selected topic once', async () => {
   const paths: string[] = []; let saved = false; const original = handler;
   handler = call => {
@@ -120,14 +186,14 @@ test('a new account saves its profile before reading classroom preferences and s
   assert(!calls.some(call => call.path.endsWith('/classroom-options')));
   fireEvent.change(screen.getByLabelText('孩子的称呼'), { target: { value: 'Mia' } });
   fireEvent.click(screen.getByRole('button', { name: '保存并继续' }));
-  await waitFor(() => assert(screen.getByRole('button', { name: '开始这次学习' })));
-  assert(screen.getByText('摄像头 · 可选，默认关闭'));
-  assert(!screen.queryByText('一起读，也听听你的想法。'));
-  fireEvent.click(screen.getByRole('button', { name: '开始这次学习' }));
+  const start = await screen.findByRole('button', { name: '开始上课' });
+  await waitFor(() => assert.equal(start.hasAttribute('disabled'), false));
+  assert.equal(screen.queryByLabelText('语音老师'), null);
+  fireEvent.click(start);
   fireEvent.click(screen.getByRole('button', { name: '正在准备课堂…' }));
   await waitFor(() => assert.deepEqual(paths, [`/topics/classroom/${id}`]));
   assert.equal(calls.filter(call => call.path.endsWith('/classrooms')).length, 1);
-  assert.deepEqual(calls.find(call => call.path.endsWith('/classrooms'))?.body, { courseId: 'topic-robot', preferences });
+  assert.deepEqual(calls.find(call => call.path.endsWith('/classrooms'))?.body, { courseId: 'topic-robot' });
 });
 
 test('an unfinished original classroom is offered for recovery and never replaced with a new topic session', async () => {
@@ -136,7 +202,7 @@ test('an unfinished original classroom is offered for recovery and never replace
   render(<TopicDetail topicId="topic-robot" start/>);
   await waitFor(() => assert(screen.getByRole('link', { name: '回到正在进行的课堂' })));
   assert.equal(screen.getByRole('link', { name: '回到正在进行的课堂' }).getAttribute('href'), `/topics/classroom/${id}`);
-  assert(!screen.queryByRole('button', { name: '开始这次学习' }));
+  assert.equal(screen.queryByRole('button', { name: '开始上课' }), null);
   assert(!calls.some(call => call.path.endsWith('/classrooms') || call.path.endsWith('/actions')));
 });
 
@@ -164,11 +230,32 @@ test('no configured voice service prevents classroom creation and honestly expla
   const original = handler;
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.endsWith('/classroom-options') ? ok({ ...options, providers: [{ id: 'qwen', name: '通义', configured: false }] }) : original(call);
   render(<TopicDetail topicId="topic-robot" start/>);
-  await waitFor(() => assert(screen.getByText(/请选择已配置的语音服务/)));
-  assert((screen.getByRole('button', { name: '开始这次学习' }) as HTMLButtonElement).disabled);
+  await screen.findByText('上次选择的语音老师暂不可用。');
+  assert.equal(screen.getByRole('link', { name: '教学偏好' }).getAttribute('href'), '/topics/me#teaching-preferences');
+  assert.equal(screen.queryByRole('button', { name: '开始上课' }), null);
   assert(!calls.some(call => call.path.endsWith('/classrooms')));
 });
 
+test('teaching preferences stay optional and save only from the personal area', async () => {
+  const original = handler;
+  const saved = { ...preferences, provider: 'openai', language: 'english' };
+  handler = call => {
+    if (call.path.endsWith('/auth/state')) return ok({ user, flow: null });
+    if (call.path.endsWith('/classroom-options')) return ok({ ...options, providers: options.providers.map(provider => ({ ...provider, configured: true })) });
+    if (call.path.endsWith('/preferences')) return ok({ preferences: saved });
+    return original(call);
+  };
+  render(<TopicProfile/>);
+  const show = await screen.findByRole('button', { name: '教学偏好' });
+  assert(!calls.some(call => call.path.endsWith('/classroom-options')));
+  fireEvent.click(show);
+  const provider = await screen.findByLabelText('语音老师');
+  fireEvent.change(provider, { target: { value: 'openai' } });
+  fireEvent.change(screen.getByLabelText('授课语言'), { target: { value: 'english' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存偏好' }));
+  await screen.findByText('已保存');
+  assert.deepEqual(calls.find(call => call.path.endsWith('/preferences')), { path: '/api/v1/preferences', method: 'PATCH', body: saved });
+});
 test('personal history is paginated from saved records and links to the same session without reconnecting', async () => {
   const original = handler, cursor = encodeTopicHistoryCursor({ endedAt: historyRecord.endedAt, id });
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [{ ...historyRecord, ...(call.path.includes('cursor=') ? { courseTitle: '另一条真实记录' } : {}) }], nextCursor: call.path.includes('cursor=') ? null : cursor }) : original(call);

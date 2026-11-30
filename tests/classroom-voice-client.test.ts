@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClassroomVoiceClient, type ClassroomVoiceClientDependencies } from '../lib/classroom-voice-client';
+import { ClassroomVoiceClient, type ClassroomVoiceClientDependencies, type ClassroomVoiceStart } from '../lib/classroom-voice-client';
 import type { ClassroomSnapshot } from '../lib/classroom-contract';
 import type { PcmVoiceAudioOptions } from '../lib/voice-audio';
 import {teacherSnapshot} from './teacher-runtime-fixture';
@@ -8,13 +8,13 @@ import {captureClassroomToolState} from '../lib/classroom-tool-state';
 import type {ClassroomPointObservation} from '../lib/classroom-point-diagnostics-client';
 import type {AudioContinuityStats} from '../lib/classroom-audio-diagnostics';
 
-function harness(classroomId='classroom-1') {
+function harness(classroomId='classroom-1', prepare?:(stream:MediaStream)=>ClassroomVoiceStart) {
   const pointObservations:ClassroomPointObservation[]=[];
   let now=0;const latencyTags:(string|undefined)[]=[];const playedTags:(string|undefined)[]=[];const chalk:(import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null)[]=[];const connections:import('../lib/classroom-connection').ClassroomConnectionUpdate[]=[];
   const sent: Record<string, unknown>[] = [], states: string[] = [], snapshots: ClassroomSnapshot[] = [], errors: string[] = [], failures: unknown[] = [], queues: number[] = [], order: string[] = [], vision:import('../lib/classroom-vision').ClassroomVisionState[]=[];
   let frameCallback:((image:string)=>void)|undefined,framesStarted=0,framesStopped=0;
   let tracksStopped = 0, audioClosed = 0, captures = 0, playback = 0, interrupted = 0, audioOptions: PcmVoiceAudioOptions | undefined;
-  let pendingAudioStats:AudioContinuityStats|undefined;
+  let pendingAudioStats:AudioContinuityStats|undefined, audioContext:AudioContext|undefined;
   const track = { enabled: true, stop() { tracksStopped++; } };
   const stream = { getTracks: () => [track] } as unknown as MediaStream;
   class Socket {
@@ -29,12 +29,12 @@ function harness(classroomId='classroom-1') {
     media: () => microphone(),
     socket: url => { assert.equal(url, `ws://127.0.0.1:8080/ws/classrooms/${classroomId}`); order.push('socket'); return socket as unknown as WebSocket; },
     origin: () => 'http://127.0.0.1:8080',
-    audio: options => { audioOptions = options; order.push('audio-gesture'); return { startCapture: async () => { captures++; }, playChunk: (_audio,_rate,tag,latencyTag) => { playback++;playedTags.push(tag);latencyTags.push(latencyTag); }, cancelPlayback: () => { interrupted++; }, flushAudioDiagnostics:()=>{const stats=pendingAudioStats;pendingAudioStats=undefined;if(stats)options.onAudioDiagnostics?.(stats);}, mute() {}, resume: async () => {}, close: () => { audioClosed++; } }; },
+    audio: (options, context) => { audioContext = context; audioOptions = options; order.push('audio-gesture'); return { startCapture: async () => { captures++; }, playChunk: (_audio,_rate,tag,latencyTag) => { playback++;playedTags.push(tag);latencyTags.push(latencyTag); }, cancelPlayback: () => { interrupted++; }, flushAudioDiagnostics:()=>{const stats=pendingAudioStats;pendingAudioStats=undefined;if(stats)options.onAudioDiagnostics?.(stats);}, mute() {}, resume: async () => {}, close: () => { audioClosed++; } }; },
     startupMs: 200, closeMs: 10, now:()=>now,chalkNow:()=>1000000+now,pointDiagnostics:event=>{pointObservations.push(structuredClone(event));},
     frames:()=>({start:(_stream,onFrame)=>{framesStarted++;frameCallback=onFrame;},stop:()=>{framesStopped++;}}),
   };
-  const client = new ClassroomVoiceClient({ classroomId, provider: 'qwen', onState: state => states.push(state), onSnapshot: snapshot => snapshots.push(snapshot), onLevel() {}, onError: error => errors.push(error), onFailure: failure => failures.push(failure), onPlaybackQueue: ms => queues.push(ms),onVisionState:value=>vision.push(value),onConnectionQuality:value=>connections.push(value),onChalk:value=>chalk.push(value) }, dependencies);
-  return { client, socket, pointObservations,playedTags,latencyTags,sent, states, snapshots, chalk, errors, failures, queues, order, track, dependencies,vision,connections,advance:(ms:number)=>{now+=ms;},frame:(image:string)=>frameCallback?.(image),queueAudioStats:(stats:AudioContinuityStats)=>{pendingAudioStats=stats;},get framesStarted(){return framesStarted;},get framesStopped(){return framesStopped;},setMicrophone: (media: () => Promise<MediaStream>) => { microphone = media; }, get options() { return audioOptions!; }, get tracksStopped() { return tracksStopped; }, get audioClosed() { return audioClosed; }, get captures() { return captures; }, get playback() { return playback; }, get interrupted() { return interrupted; }, stream };
+  const client = new ClassroomVoiceClient({ classroomId, provider: 'qwen', onState: state => states.push(state), onSnapshot: snapshot => snapshots.push(snapshot), onLevel() {}, onError: error => errors.push(error), onFailure: failure => failures.push(failure), onPlaybackQueue: ms => queues.push(ms),onVisionState:value=>vision.push(value),onConnectionQuality:value=>connections.push(value),onChalk:value=>chalk.push(value) }, dependencies,prepare?.(stream));
+  return { get audioContext(){return audioContext;}, client, socket, pointObservations,playedTags,latencyTags,sent, states, snapshots, chalk, errors, failures, queues, order, track, dependencies,vision,connections,advance:(ms:number)=>{now+=ms;},frame:(image:string)=>frameCallback?.(image),queueAudioStats:(stats:AudioContinuityStats)=>{pendingAudioStats=stats;},get framesStarted(){return framesStarted;},get framesStopped(){return framesStopped;},setMicrophone: (media: () => Promise<MediaStream>) => { microphone = media; }, get options() { return audioOptions!; }, get tracksStopped() { return tracksStopped; }, get audioClosed() { return audioClosed; }, get captures() { return captures; }, get playback() { return playback; }, get interrupted() { return interrupted; }, stream };
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const audioStats:AudioContinuityStats={boundary:'browser',windowMs:5000,chunkCount:100,audioMs:5000,audibleChunkCount:50,maxArrivalGapMs:90,playbackGapCount:1,playbackGapMs:40,maxPlaybackGapMs:40,minQueueMs:0,maxQueueMs:115,suspendedMs:0};
@@ -83,6 +83,22 @@ test('microphone PCM starts only after server-ready and actual audio drives play
   h.socket.emit({ type: 'audio', audio: 'AAAA', sampleRate: 24000 }); assert.equal(h.playback, 1);
   h.socket.emit({ type: 'interrupt' }); assert.equal(h.interrupted, 1);
   await h.client.stop(); assert.equal(h.audioClosed, 1); assert.equal(h.tracksStopped, 1);
+});
+
+test('reuses authorized topic input and output without a second microphone request', async () => {
+  const audioContext = {} as AudioContext;
+  const h = harness(undefined, stream => ({audioContext,stream}));
+  const starting = h.client.start();
+  await tick();
+  assert.deepEqual(h.order, ['audio-gesture', 'socket']);
+  assert.equal(h.audioContext,audioContext);
+  assert.equal(h.captures,0);
+  h.socket.emit({type:'ready',inputSampleRate:16000,outputSampleRate:24000});
+  await starting;
+  assert.equal(h.captures,1);
+  await h.client.stop();
+  assert.equal(h.tracksStopped,1);
+  assert.equal(h.audioClosed,1);
 });
 
 test('stop during a pending microphone request stops the late stream without connecting', async () => {

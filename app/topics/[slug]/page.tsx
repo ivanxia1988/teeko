@@ -1,4 +1,4 @@
-import { TopicDetail } from '../../../components/topics/topic-detail';
+import { TopicDetailRoute } from '../../../components/topics/topic-detail';
 import { cookies } from 'next/headers';
 import { getAccountPool } from '../../../db/postgres';
 import type { ClassroomPreferences, PublishedCourse } from '../../../lib/classroom-contract';
@@ -50,5 +50,5 @@ async function previewForOperator(topicId: string) {
 export default async function TopicPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams: Promise<{ start?: string | string[]; prompt?: string | string[] }> }) {
   const [{ slug }, query] = await Promise.all([params, searchParams]);
   const promptPreview = query.prompt === '1' ? await previewForOperator(slug) : undefined;
-  return <TopicDetail key={slug} topicId={slug} start={query.start === '1'} promptPreview={promptPreview}/>;
+  return <TopicDetailRoute key={slug} topicId={slug} start={query.start === '1'} promptPreview={promptPreview}/>;
 }

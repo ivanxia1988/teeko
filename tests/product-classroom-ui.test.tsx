@@ -52,12 +52,33 @@ function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boole
  return{calls,muted,points,interactions,chalkReceipts,chalkExpired,chalk(value:import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null){callbacks?.onChalk?.(value);},voiceFactory,checkMicrophone:async()=>true,get visionStarts(){return visionStarts;},get visionStops(){return visionStops;},vision(value:import('../lib/classroom-vision').ClassroomVisionState){callbacks?.onVisionState?.(value);},get starts(){return starts;},get stops(){return stops;},get disposes(){return disposes;},disconnect(next:ClassroomSnapshot,state:'closed'|'error'='closed'){current=next;callbacks?.onState(state);},emit(next:ClassroomSnapshot){current=next;callbacks?.onSnapshot(next);},fail(next:ClassroomSnapshot){current=next;callbacks?.onFailure?.({code:'provider_error',message:'语音服务返回异常，课堂连接已停止，请重新连接。'});callbacks?.onError('语音服务返回异常，课堂连接已停止，请重新连接。');callbacks?.onState('error');}};
 }
 
+test('a topic classroom opened directly starts voice on a click without a separate mic check',async()=>{
+ const f=fixture();
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={async()=>assert.fail('must not check microphone independently')} variant="topic"/>);
+ const start=await screen.findByRole('button',{name:'开始上课'});
+ assert.equal(start.hasAttribute('disabled'),false);
+ assert(!screen.queryByRole('button',{name:'检查麦克风'}));
+ fireEvent.click(start);
+ await waitFor(()=>assert.equal(f.starts,1));
+ check(screen.getByRole('button',{name:'暂停课堂'}));
+});
+
+test('a topic route with prepared audio connects on arrival without another learner click',async()=>{
+ const f=fixture();
+ const offered:string[]=[];
+ const hasPreparedVoice=(id:string)=>{offered.push(id);return offered.length===1;};
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={async()=>assert.fail('must not check microphone independently')} variant="topic" hasPreparedVoice={hasPreparedVoice}/>);
+ await waitFor(()=>assert.equal(f.starts,1));
+ assert.equal(offered[0],snapshot.id);
+ check(screen.getByRole('button',{name:'暂停课堂'}));
+});
+
 test('topic classroom keeps teacher circles and audio controls without learner pointing, pen or next buttons',async()=>{
  const f=fixture({...snapshot,teacherObjectIds:['apple']});
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
- await waitFor(()=>check(screen.getByRole('button',{name:'检查麦克风'})));
+ await waitFor(()=>check(screen.getByRole('button',{name:'开始上课'})));
  assert.equal(screen.getByRole('link',{name:'回到主题首页'}).getAttribute('href'),'/topics');
- await startCameraTestLesson();
+ fireEvent.click(screen.getByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(document.querySelector('.tk-real-hotspots'),null);
  for(const name of ['指针','画笔','撤销笔迹','下一段'])assert.equal(screen.queryByRole('button',{name}),null);
  check(document.querySelector('.tk-real-annotation ellipse'));
@@ -73,7 +94,7 @@ test('topic classroom saves an ended session and exposes its actual expression a
   return baseFetch(input,init);
  };
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
- await waitFor(()=>check(screen.getByRole('button',{name:'检查麦克风'})));await startCameraTestLesson();
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
  fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));fireEvent.click(screen.getByRole('button',{name:'结束并保存'}));
  await waitFor(()=>check(screen.getByRole('heading',{name:'Teeko 给你的表达建议'})));
  await waitFor(()=>check(screen.getByText('这节课还没有可回看的表达参考。')));
@@ -90,7 +111,7 @@ test('topic classroom retains its own return route on expired login and confirme
  await waitFor(()=>assert.deepEqual(destinations,[`/topics/login?next=${encodeURIComponent(`/topics/classroom/${snapshot.id}`)}`]));
  cleanup();destinations.length=0;
  const f=fixture();render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic" navigate={navigate}/>);
- await waitFor(()=>check(screen.getByRole('button',{name:'检查麦克风'})));await startCameraTestLesson();
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
  fireEvent.click(screen.getByRole('button',{name:'退出课堂'}));fireEvent.click(screen.getByRole('button',{name:'保存并退出'}));
  await waitFor(()=>assert.deepEqual(destinations,['/topics']));
 });

@@ -20,6 +20,21 @@ export type ClassroomAnnotationInput={contextKey:string;action:'draw'|'undo';str
 const RECOVERY_NOTICE='语音连接正在恢复，请稍等片刻，再继续说话。';
 
 type VoiceState = 'connecting' | 'connected' | 'closed' | 'error';
+export type ClassroomVoiceStart = { audioContext: AudioContext; stream: MediaStream };
+export function requestClassroomMicrophone(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法使用麦克风，请使用 HTTPS 或本机页面。');
+  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+}
+
+export function microphoneStartError(failure: unknown): Error {
+  if (failure instanceof Error) {
+    if (failure.name === 'NotAllowedError' || failure.name === 'SecurityError') return new Error('请允许浏览器使用麦克风，再试一次。');
+    if (failure.name === 'NotFoundError' || failure.name === 'NotReadableError') return new Error('麦克风暂时无法使用，请检查设备后再试。');
+    if (failure.message.startsWith('当前浏览器')) return failure;
+  }
+  return new Error('无法打开麦克风，请检查设备后重试。');
+}
+
 type AudioOwner = Pick<PcmVoiceAudio, 'startCapture' | 'playChunk' | 'cancelPlayback' | 'mute' | 'resume' | 'close'> & Partial<Pick<PcmVoiceAudio,'flushAudioDiagnostics'|'atPlaybackSample'>>;
 export type ClassroomVoiceClientOptions = {
   classroomId: string; provider: 'qwen' | 'openai' | 'grok';
@@ -37,7 +52,7 @@ export type ClassroomVoiceClientDependencies = {
   media(): Promise<MediaStream>;
   socket(url: string): WebSocket;
   origin(): string;
-  audio(options: PcmVoiceAudioOptions): AudioOwner;
+  audio(options: PcmVoiceAudioOptions, context?: AudioContext): AudioOwner;
   startupMs: number; closeMs: number;
   frames?():ClassroomCameraFrameOwner;
   now?():number;
@@ -91,14 +106,12 @@ export class ClassroomVoiceClient {
   private readonly chalk:ClassroomChalkClientChannel;
   private readonly latency:ClassroomLatencyClient;
   private latencyScope:{session:string;course:string;epoch:number;task:string;status:string}|null=null;
-  constructor(private readonly options: ClassroomVoiceClientOptions, dependencies: Partial<ClassroomVoiceClientDependencies> = {}) {
+  constructor(private readonly options: ClassroomVoiceClientOptions, dependencies: Partial<ClassroomVoiceClientDependencies> = {}, private prepared?: ClassroomVoiceStart) {
     this.dependencies = {
-      media: () => {
-        if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法使用麦克风，请使用 HTTPS 或本机页面。');
-        return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
-      },
+      media: requestClassroomMicrophone,
       socket: url => new WebSocket(url), origin: () => location.origin,
-      audio: audioOptions => new PcmVoiceAudio(audioOptions), startupMs: 25000, closeMs: 3500,
+      audio: (audioOptions, context) => new PcmVoiceAudio(audioOptions, context ? { context: () => context } : undefined),
+      startupMs: 25000, closeMs: 3500,
       ...dependencies,
     };
     this.latency=new ClassroomLatencyClient({now:()=>this.connectionNow(),id:()=>globalThis.crypto.randomUUID(),send:message=>this.ready&&!this.stopped&&this.send(message)});
@@ -110,7 +123,8 @@ export class ClassroomVoiceClient {
     if (this.started || this.stopped) throw new Error('本次语音连接已经使用，请重新连接。');
     this.started = true; this.options.onState('connecting');
     try {
-      // Build WebAudio before awaiting microphone permission, while the click still authorizes playback.
+      // A normal connection starts inside the click. Topic navigation can hand over an already authorized graph and stream.
+      const prepared = this.prepared;
       this.audio = this.dependencies.audio({ inputSampleRate: this.options.provider === 'qwen' ? 16000 : 24000, frameMs: 100,
         onFrame: (audio,metrics) => {
           if(!this.ready||this.stopped||this.muted)return;
@@ -125,8 +139,9 @@ export class ClassroomVoiceClient {
         onPlaybackMetrics:state=>this.reportDiagnosticPlayback(state),
         onAudioDiagnostics:stats=>this.reportAudioDiagnostics(stats),
         onIssue: (message, code) => this.fail(message, code ?? 'audio_capture_failed'),
-      });
-      const stream = await this.dependencies.media();
+      }, prepared?.audioContext);
+      this.prepared = undefined;
+      const stream = prepared?.stream ?? await this.dependencies.media();
       if (this.stopped) { stream.getTracks().forEach(track => track.stop()); return; }
       this.stream = stream;
       const url = new URL(`/ws/classrooms/${encodeURIComponent(this.options.classroomId)}`, this.dependencies.origin());
@@ -142,7 +157,11 @@ export class ClassroomVoiceClient {
       };
       await completion;
     } catch (error) {
-      if (!this.stopped) this.fail(error instanceof Error && error.message.includes('当前浏览器') ? error.message : '无法打开麦克风或连接语音服务，请检查权限后重试。', 'microphone_denied');
+      if (!this.stopped) {
+        if (this.stream) this.fail('语音连接未成功，请检查网络后重试。');
+        else if (!this.audio) this.fail(error instanceof Error && error.message.startsWith('当前浏览器') ? error.message : '无法启动课堂语音，请重试。', 'audio_capture_failed');
+        else this.fail(microphoneStartError(error).message, 'microphone_denied');
+      }
       throw error;
     }
   }
@@ -343,6 +362,11 @@ export class ClassroomVoiceClient {
     if (this.startup) clearTimeout(this.startup); this.startup = null;
     this.stopBoard();this.ready = false;
     this.stream?.getTracks().forEach(track => track.stop()); this.stream = null;
+    if (this.prepared) {
+      this.prepared.stream.getTracks().forEach(track => track.stop());
+      void this.prepared.audioContext.close().catch(() => {});
+      this.prepared = undefined;
+    }
     this.audio?.close(); this.audio = null;
     this.options.onLevel('child', 0); this.options.onLevel('teacher', 0);
     this.options.onPlaybackQueue?.(0);

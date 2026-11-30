@@ -54,3 +54,5 @@
   overflow-wrap: anywhere;
 }
 .tk-topic-prompt-activity + .tk-topic-prompt-field { margin-top: 14px; }
+
+.tk-topic-preferences{margin-bottom:20px}.tk-topic-preferences>.tk-topic-setup{margin-top:12px}.tk-topic-saved{margin-left:12px;color:var(--topic-teal);font-size:12px}
