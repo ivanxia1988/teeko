@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {classroomPointJournalDetailsSchema} from './classroom-point-diagnostics';
 import {audioContinuityStatsSchema} from './classroom-audio-diagnostics';
+import {classroomInputStatsSchema} from './classroom-input-diagnostics';
 
 export const classroomJournalKindSchema=z.enum(['utterance','interaction','tool','connection','visual']);
 export const classroomJournalActorSchema=z.enum(['child','teacher','application','provider']);
@@ -45,6 +46,7 @@ export function sanitizeClassroomProviderErrorDetails(value:unknown):ClassroomPr
  return classroomProviderErrorDetailsSchema.parse(details);
 }
 export const classroomJournalDetailsSchema=z.object({
+ inputStats:classroomInputStatsSchema.optional(),
  audioStats:audioContinuityStatsSchema.optional(),
  ...classroomPointJournalDetailsSchema.shape,
  ...classroomProviderErrorDetailsSchema.shape,

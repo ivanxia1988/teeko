@@ -2,6 +2,7 @@ import {projectClassroomLatency,type ClassroomLatencySummary} from './classroom-
 import {sanitizeClassroomJournalEntry,type ClassroomJournalEvent} from './classroom-journal';
 import {CLASSROOM_POINT_CLIENT_STAGES,type ClassroomPointStage} from './classroom-point-diagnostics';
 import {audioContinuityHasGap,describeAudioContinuity} from './classroom-audio-diagnostics';
+import {inputDiagnosticsNeedAttention,describeClassroomInput} from './classroom-input-diagnostics';
 
 export type ClassroomTimelineItem={id:string;eventIds:string[];at:string;category:'child'|'teacher'|'action'|'visual'|'connection'|'issue';title:string;text:string|null;note:string|null;severity:'normal'|'warning'|'error';events:ClassroomJournalEvent[];latency?:ClassroomLatencySummary};
 export type ClassroomProgress={title:string;detail:string;tone:'neutral'|'warning'|'error';at:string|null};
@@ -99,6 +100,10 @@ function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
   return reason&&duration!==undefined
    ?item(event,'connection','老师播放暂缓',`${reason}，${duration} 毫秒`,'时长来自服务端观察到的播放等待。')
    :null;
+ }
+ if(event.name==='voice_input_diagnostics'){
+  const stats=event.details.inputStats;if(!stats||!inputDiagnosticsNeedAttention(stats))return null;
+  return {...item(event,'connection',stats.frameCount===0?'这段时间未收到麦克风音频':'输入接收与识别检查',describeClassroomInput(stats),'这是输入信号与处理记录，不能单凭音量判断人声是否被误滤。'),severity:'warning'};
  }
  if(event.name==='voice_input_filter'){
   if(event.status==='failed')return item(event,'issue','输入降噪失败',null,'已恢复原始收音，本次连接不能用于降噪对照。');
