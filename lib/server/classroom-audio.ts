@@ -1,5 +1,7 @@
 const BYTES_PER_MILLISECOND = 48;
 const FRAME_BYTES = 2400;
+const OUTPUT_LOOKAHEAD_MS = 250;
+const MAX_FRAMES_PER_TICK = 5;
 const MAX_CHUNK_BYTES = 192000;
 const DEFAULT_QUEUED_MS = 12_000;
 const MAX_FRAGMENTS = 1024;
@@ -55,28 +57,38 @@ export class PcmOutputPacer {
   }
   private schedule() {
     if (this.closed || this.timer !== null || !this.bytes) return;
-    const generation = this.generation, dueAt=Math.max(this.nextAt,this.clock.now());
+    const now = this.clock.now(), frameMs = Math.min(FRAME_BYTES, this.bytes) / BYTES_PER_MILLISECOND;
+    const generation = this.generation, dueAt = Math.max(now, this.nextAt - OUTPUT_LOOKAHEAD_MS + frameMs);
     this.timer = this.clock.schedule(() => {
       if (this.closed || generation !== this.generation) return;
       this.timer = null; this.tick(dueAt);
-    }, Math.max(0, this.nextAt - this.clock.now()));
+    }, Math.max(0, dueAt - now));
   }
   private tick(dueAt:number) {
     if (this.closed || !this.bytes) return;
-    try{this.output.onTiming?.({scheduleLagMs:Math.max(0,this.clock.now()-dueAt),queueMs:this.bytes/BYTES_PER_MILLISECOND});}catch{/* Diagnostics must not affect audio delivery. */}
-    const count = Math.min(FRAME_BYTES, this.bytes), frame = Buffer.allocUnsafe(count);
-    let written = 0;
-    while (written < count) {
-      const first = this.chunks[0], size = Math.min(count - written, first.bytes.length - first.offset);
-      first.bytes.copy(frame, written, first.offset, first.offset + size);
-      first.offset += size; written += size;
-      if (first.offset === first.bytes.length) this.chunks.shift();
+    const generation = this.generation, now = this.clock.now();
+    try{this.output.onTiming?.({scheduleLagMs:Math.max(0,now-dueAt),queueMs:this.bytes/BYTES_PER_MILLISECOND});}catch{/* Diagnostics must not affect audio delivery. */}
+    if (this.closed || generation !== this.generation) return;
+    // Retain the media clock across short stalls. After a longer stall, refill only
+    // this bounded lookahead instead of releasing seconds of accumulated speech.
+    this.nextAt = Math.max(this.nextAt, now);
+    for (let sent = 0; this.bytes && sent < MAX_FRAMES_PER_TICK; sent++) {
+      const count = Math.min(FRAME_BYTES, this.bytes), durationMs = count / BYTES_PER_MILLISECOND;
+      if (this.nextAt + durationMs > now + OUTPUT_LOOKAHEAD_MS + 1e-7) break;
+      const frame = Buffer.allocUnsafe(count);
+      let written = 0;
+      while (written < count) {
+        const first = this.chunks[0], size = Math.min(count - written, first.bytes.length - first.offset);
+        first.bytes.copy(frame, written, first.offset, first.offset + size);
+        first.offset += size; written += size;
+        if (first.offset === first.bytes.length) this.chunks.shift();
+      }
+      this.bytes -= count;
+      try { if (!this.output.send(frame.toString('base64'))) { this.fail(); return; } }
+      catch { this.fail(); return; }
+      if (this.closed || generation !== this.generation) return;
+      this.nextAt += durationMs;
     }
-    this.bytes -= count;
-    try { if (!this.output.send(frame.toString('base64'))) { this.fail(); return; } }
-    catch { this.fail(); return; }
-    // Never catch up after event-loop stalls by dumping accumulated frames at once.
-    this.nextAt = Math.max(this.nextAt, this.clock.now()) + count / BYTES_PER_MILLISECOND;
     this.schedule();
   }
   clear() {
