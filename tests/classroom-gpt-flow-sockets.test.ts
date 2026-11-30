@@ -511,7 +511,7 @@ test('a declarative reading invitation still receives a current-lesson silence h
  try{
   f.teacherTranscript("Nice. Now a little longer: in lunar soil. And if you're ready: The potatoes grew in lunar soil with compost.");f.output(1900,200);
   await waitFor(()=>f.journal.some(e=>e.name==='silence_prompt'),'declarative invitation disabled the silence timer');
-  assert(f.sent.some(e=>e.content?.includes('Current lesson hint:')));
+  await waitFor(()=>f.sent.some(e=>e.type==='session.commentary.append'&&e.content?.includes('Current lesson hint:')),'the current-lesson hint was not delivered to the voice provider');
   assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
  }finally{clearInterval(mic);clearInterval(output);clearInterval(receipts);await f.close();}
 });
