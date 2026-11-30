@@ -82,6 +82,7 @@ const courseSchema = z.object({
       teacherNotes: text.max(380),
       followUp: text.max(160),
       marks: readingMarksSchema.optional(),
+      usesLearnerCamera: z.boolean().optional(),
     }).strict(),
   }).strict()).nonempty(),
 }).strict() satisfies z.ZodType<PublishedCourse>;

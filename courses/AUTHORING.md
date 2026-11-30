@@ -39,6 +39,7 @@ Grok 把一份素材加工成课程包，通过 Teeko 教材 MCP 上传、校验
 | `reading.goal` | 本轮只做成一件事，至多 260 字符。 |
 | `reading.teacherNotes` | 先讲什么、讲到哪里时标注哪个 ID、怎样接住插话并回到本环节，至多 380 字符。 |
 | `reading.marks` | 可选。每条填写当前页面的 `objectId`、`speaker`（`teacher` 或 `learner`）和 `phrases`。最多 8 条，每条 1–6 个词或短句，每句最多 80 字符。 |
+| `reading.usesLearnerCamera` | 可选。活动确实要讨论学生主动分享的画面时填写 `true`，并在教案中写明摄像头关闭时怎样用语音完成活动。教材提到相机或视频时省略此字段。教材字段不会开启摄像头或授予访问权限。 |
 | `reading.followUp` / `hint` | 一个能用语音回答的追问，以及一句孩子沉默时可用的示范，追问至多 160 字符。示范在应用中由课堂节奏决定何时使用。 |
 | `expected` | 开放式口语活动填 `null`，允许合理的不同回答。 |
 

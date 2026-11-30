@@ -28,6 +28,25 @@ test('upload accepts a validated classroom manifest with the bundled topic defau
   assert.equal(publishedCourseSchema.safeParse(checked.course).success, true);
 });
 
+test('upload preserves explicit learner camera flags and leaves ordinary camera readings unflagged', async () => {
+  const upload = whaleUpload();
+  upload.course.steps[0].reading.usesLearnerCamera = true;
+  upload.course.steps[1].reading.usesLearnerCamera = false;
+  upload.course.steps[2].reading.passage = 'The researchers used a camera to watch the whales.';
+
+  const checked = await validateUploadedCoursePackage(upload);
+  assert.equal(checked.course.steps[0].reading?.usesLearnerCamera, true);
+  assert.equal(checked.course.steps[1].reading?.usesLearnerCamera, false);
+  assert.equal(Object.hasOwn(checked.course.steps[2].reading!, 'usesLearnerCamera'), false);
+});
+
+test('upload rejects a learner camera flag with a non-boolean value', async () => {
+  const upload = whaleUpload();
+  upload.course.steps[0].reading.usesLearnerCamera = 'true';
+  await assert.rejects(validateUploadedCoursePackage(upload), (error: unknown) =>
+    error instanceof CoursePublishingError && error.issues?.some(issue => issue.startsWith('steps.0.reading.usesLearnerCamera:')) === true);
+});
+
 test('upload refuses session limits and object counts the classroom cannot load', async () => {
   const upload = whaleUpload();
   upload.course.durationMinutes = 21;

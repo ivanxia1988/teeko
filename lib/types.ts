@@ -15,6 +15,7 @@ export type ReadingActivity = {
   teacherNotes: string;
   followUp: string;
   marks?: ReadingMark[];
+  usesLearnerCamera?: boolean;
 };
 export type LessonStep = {
   id: string;
