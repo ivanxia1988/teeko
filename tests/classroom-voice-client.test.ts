@@ -36,6 +36,14 @@ function harness(classroomId='classroom-1', prepare?:(stream:MediaStream)=>Class
   const client = new ClassroomVoiceClient({ classroomId, provider: 'qwen', onState: state => states.push(state), onSnapshot: snapshot => snapshots.push(snapshot), onLevel() {}, onError: error => errors.push(error), onFailure: failure => failures.push(failure), onPlaybackQueue: ms => queues.push(ms),onVisionState:value=>vision.push(value),onConnectionQuality:value=>connections.push(value),onChalk:value=>chalk.push(value) }, dependencies,prepare?.(stream));
   return { get audioContext(){return audioContext;}, client, socket, pointObservations,playedTags,latencyTags,sent, states, snapshots, chalk, errors, failures, queues, order, track, dependencies,vision,connections,advance:(ms:number)=>{now+=ms;},frame:(image:string)=>frameCallback?.(image),queueAudioStats:(stats:AudioContinuityStats)=>{pendingAudioStats=stats;},get framesStarted(){return framesStarted;},get framesStopped(){return framesStopped;},setMicrophone: (media: () => Promise<MediaStream>) => { microphone = media; }, get options() { return audioOptions!; }, get tracksStopped() { return tracksStopped; }, get audioClosed() { return audioClosed; }, get captures() { return captures; }, get playback() { return playback; }, get interrupted() { return interrupted; }, stream };
 }
+test('every valid captured frame carries an independent sequence and capture gap, even below the speech threshold',async()=>{
+ const h=harness(),start=h.client.start();await tick();h.socket.emit({type:'ready',inputSampleRate:16000,outputSampleRate:24000});await start;
+ h.advance(100);h.options.onFrame('AAAA',{atMs:100,frameMs:100,level:.001});
+ h.advance(350);h.options.onFrame('AAAA',{atMs:450,frameMs:100,level:.001});
+ const frames=h.sent.filter(event=>event.type==='audio');
+ assert.deepEqual(frames.map(event=>[event.inputSequence,event.captureGapMs]),[[1,0],[2,350]]);
+ assert.equal(frames[0].latencyInputId,undefined);h.client.dispose();
+});
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const audioStats:AudioContinuityStats={boundary:'browser',windowMs:5000,chunkCount:100,audioMs:5000,audibleChunkCount:50,maxArrivalGapMs:90,playbackGapCount:1,playbackGapMs:40,maxPlaybackGapMs:40,minQueueMs:0,maxQueueMs:115,suspendedMs:0};
 test('audio continuity reports bind to the sampled classroom context and flush before page changes or stop',async()=>{

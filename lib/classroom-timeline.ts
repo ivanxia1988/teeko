@@ -105,7 +105,7 @@ function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
  }
  if(event.name==='voice_input_diagnostics'){
   const stats=event.details.inputStats;if(!stats||!inputDiagnosticsNeedAttention(stats))return null;
-  return {...item(event,'connection',stats.frameCount===0?'这段时间未收到麦克风音频':'输入接收与识别检查',describeClassroomInput(stats),'这是输入信号与处理记录，不能单凭音量判断人声是否被误滤。'),severity:'warning'};
+  return {...item(event,'connection',stats.frameCount===0?'这段时间未收到麦克风音频':'输入接收与识别检查',describeClassroomInput(stats),'发送表示写入语音连接，不代表已被模型识别；不能单凭音量判断人声是否被误滤。'),severity:'warning'};
  }
  if(event.name==='voice_input_filter'){
   if(event.status==='failed')return item(event,'issue','输入降噪失败',null,'已恢复原始收音，本次连接不能用于降噪对照。');

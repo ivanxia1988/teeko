@@ -20,3 +20,16 @@ test('context changes flush scoped windows and closing cannot emit further obser
 test('bad values and failing diagnostic sinks never break media processing',()=>{
  const d=new ClassroomInputDiagnostics({current:()=>{throw Error('private');},emit:()=>{throw Error('private');}});assert.doesNotThrow(()=>{d.frame({rawRms:NaN,filteredRms:Infinity,filter:'active',speech:true});d.tick();d.close();});
 });
+test('input pipeline distinguishes quiet input, filter cost, client gaps and upstream send failure',()=>{
+ const f=fixture();
+ f.diagnostics.frame({rawRms:.003,filteredRms:.001,filter:'active',speech:false,sequence:1,clientSequence:7,captureGapMs:120,filterMs:2.4});
+ f.diagnostics.forwarded(true);f.advance(100);
+ f.diagnostics.frame({rawRms:.004,filteredRms:.0001,filter:'active',speech:false,sequence:2,clientSequence:9,captureGapMs:200,filterMs:31.7});
+ f.diagnostics.forwarded(false);f.diagnostics.close();
+ const stats=f.events[0].details?.inputStats;
+ assert.equal(stats?.firstFrameSequence,1);assert.equal(stats?.lastFrameSequence,2);
+ assert.equal(stats?.rawLowEnergyFrames,2);assert.equal(stats?.filteredLowEnergyFrames,1);
+ assert.equal(stats?.missingClientFrames,1);assert.equal(stats?.maxCaptureGapMs,200);
+ assert.equal(stats?.providerSentFrames,1);assert.equal(stats?.providerSendFailures,1);
+ assert.equal(stats?.maxFilterMs,32);assert.equal(stats?.totalFilterMs,34);
+});

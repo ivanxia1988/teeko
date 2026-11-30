@@ -87,7 +87,7 @@ export type ClassroomVoiceConfig = {
   key: string; model: string; voice: string; workspaceId?: string; region?: string; childDataReady?: boolean;
 };
 export type ClassroomInputFilter = {
-  process(pcm: Buffer): Buffer;
+  process(pcm: Buffer, trace?:{sequence:number;contextKey:string}): Buffer;
   close(): void;
 };
 export type ClassroomSocketOptions = {
@@ -318,6 +318,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(journalGap&&journalQueue.length<63){journalQueue.push({eventKey:`gap:${randomUUID()}`,kind:'connection',actor:'application',status:'failed',name:'journal_gap',details:{errorCode:journalGapCode}});journalGap=false;}
       journalQueue.push(entry);pumpJournal();
     };
+    let inputFrameSequence=0;
     const inputDiagnostics=new ClassroomInputDiagnostics({current:()=>ready&&!stopped&&latestSnapshot.status==='active'?currentKey():null,emit:journal});
     const audioDiagnostics=new ClassroomAudioDiagnostics({current:()=>stopped||latestSnapshot.status!=='active'?null:{contextKey:currentKey(),playbackId},emit:journal});
     function pumpJournal(){
@@ -744,7 +745,9 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(type==='response.create')diagnosticApplication=diagnostic.create('application',span);
       else if(type==='session.update')diagnosticConfiguration=diagnostic.create('application',span);
       const tracked=lease.provider==='qwen'?providerRequests.prepare(raw,currentKey()):null;
-      if (!send(upstream, tracked?.raw??raw)){fail();return false;}
+      const sent=send(upstream, tracked?.raw??raw);
+      if(type==='input_audio_buffer.append')inputDiagnostics.forwarded(sent);
+      if (!sent){fail();return false;}
       if(tracked)providerRequests.markSent(tracked.requestId);
       if(type==='response.create'&&qwenApplicationReview?.pointId){bindPointSpan(diagnosticApplication,qwenApplicationReview.pointId);pointTrace(qwenApplicationReview.pointId,'reply_requested',undefined,diagnosticApplication);}
       if(type==='response.create'&&qwenApplicationReview?.pointRecall!==undefined){
@@ -2266,11 +2269,14 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         const pcm=Buffer.from(event.audio,'base64');
         if(pcm.length!==expected){fail('invalid_audio');return;}
         const rms=pcmRms(pcm);
+        const sequence=++inputFrameSequence;
+        if(silenceMuted){inputDiagnostics.frame({rawRms:rms,filteredRms:0,filter:'baseline',speech:false,sequence,clientSequence:event.inputSequence,captureGapMs:event.captureGapMs,muted:true});return;}
         const captureSpeech=!protocol&&lease.labCompletedSpeech?pcmHasLabSpeech(pcm,rms):rms>=.015;
-        let learnerSpeech=captureSpeech, filteredRms=rms, audio=event.audio;
+        let learnerSpeech=captureSpeech, filteredRms=rms, audio=event.audio,filterMs=0;
         if (inputFilter) {
+          const filterAt=performance.now();
           try {
-            const filtered = inputFilter.process(pcm);
+            const filtered = inputFilter.process(pcm,{sequence,contextKey:currentKey()});
             if (filtered.length !== expected) throw new Error('Invalid filtered frame.');
             filteredRms=pcmRms(filtered);learnerSpeech = filteredRms >= .015;
             audio = filtered.toString('base64');
@@ -2278,7 +2284,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             closeFilter(inputFilter); inputFilter = undefined;
             journal({ eventKey: `input-filter:${lease.epoch}:fallback`, kind: 'connection', actor: 'application',
               status: 'failed', name: 'voice_input_filter', details: { contextKey: currentKey(), state: 'baseline' } });
-          }
+          }finally{filterMs=performance.now()-filterAt;}
         }
         // Raw browser turn boundaries cannot verify filtered speech. The trial
         // instead measures playback holds directly in the socket owner.
@@ -2292,11 +2298,11 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           }else if(quietInput)quietInput.quietMs=Math.min(30000,quietInput.quietMs+100);
           if(rescuedUtterance&&lowEnergy)learnerSpeech=true;
         }
-        inputDiagnostics.frame({rawRms:rms,filteredRms,filter:inputFilter?'active':'baseline',speech:learnerSpeech&&!silenceMuted});
+        inputDiagnostics.frame({rawRms:rms,filteredRms,filter:inputFilter?'active':'baseline',speech:learnerSpeech&&!silenceMuted,sequence,clientSequence:event.inputSequence,captureGapMs:event.captureGapMs,filterMs});
         if(silenceMuted)return;
         observePcm(learnerSpeech);
         if (protocol) {const firstAudio=!audioStarted;enqueueQwen({ type: 'audio', audio });audioStarted=true;if(firstAudio)labVisual?.flush();}
-        else if (!send(upstream, { type: 'session.input_audio.append', audio })) fail();
+        else {const sent=send(upstream, { type: 'session.input_audio.append', audio });inputDiagnostics.forwarded(sent);if(!sent)fail();}
       } else if (event.type === 'text') {
         if (!bounded(event.text, 1000) || Date.now() - lastTextAt < 500) { fail(); return; }
         cancelRobotHighlight();

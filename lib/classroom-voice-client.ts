@@ -94,6 +94,8 @@ export class ClassroomVoiceClient {
   private diagnosticSpan:string|null=null;
   private audioDiagnosticContext:string|null=null;
   private audioDiagnosticSequence=0;
+  private inputSequence=0;
+  private inputCaptureAt:number|null=null;
   private diagnosticResponses=new Map<string,{turnId:string;at:number;started:boolean;completed:boolean;lastSample:number;metrics:PcmPlaybackMetrics|null}>();
   private playbackProbe:string|null=null;
   private playbackId=0;
@@ -129,7 +131,12 @@ export class ClassroomVoiceClient {
         onFrame: (audio,metrics) => {
           if(!this.ready||this.stopped||this.muted)return;
           const metadata=this.recoveryChecking?undefined:this.latency.capture(metrics);
-          if(!this.send({type:'audio',audio,...metadata}))this.fail('声音发送积压，连接已停止，请重新连接。','input_rate_limited');
+          let inputTrace;
+          if(metrics&&Number.isFinite(metrics.atMs)&&metrics.atMs>=0){
+            const captureGapMs=this.inputCaptureAt===null?0:Math.round(Math.max(0,Math.min(60000,metrics.atMs-this.inputCaptureAt)));
+            this.inputCaptureAt=metrics.atMs;inputTrace={inputSequence:++this.inputSequence,captureGapMs};
+          }
+          if(!this.send({type:'audio',audio,...metadata,...inputTrace}))this.fail('声音发送积压，连接已停止，请重新连接。','input_rate_limited');
         },
         onAudiblePlayback:event=>{if(this.ready&&!this.stopped&&!this.muted)this.latency.audible(event);},
         onPlaybackUnavailable:event=>{if(this.ready&&!this.stopped)this.latency.unavailable(event);},
@@ -486,7 +493,7 @@ export class ClassroomVoiceClient {
   }
   setMuted(muted: boolean) {
     if (this.stopped) return;
-    this.latency.reset();this.muted = muted; this.audio?.mute(muted); this.stream?.getTracks().forEach(track => { track.enabled = !muted; });
+    this.latency.reset();this.inputCaptureAt=null;this.muted = muted; this.audio?.mute(muted); this.stream?.getTracks().forEach(track => { track.enabled = !muted; });
     if (this.ready) this.send({ type: 'mute', muted });
   }
   stop(): Promise<void> {

@@ -17,7 +17,7 @@ const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
 async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean;manualAck?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number;topicPresenceQuietMs?:number}){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
- const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined;
+ const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined,upstreamSocket:WebSocket|undefined;
  let toolCalls=0,closed=0,warmupRemaining=idle?.topicWarmupRemaining;
  const {bundledTopicContent,loadTopicContent}=await import('../lib/server/topic-content');
  const whale=(await bundledTopicContent()).courses.find(c=>c.id==='whale-snot-drones')!;
@@ -36,12 +36,13 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
    current={...current,revision:current.revision+1,stepIndex:1};const after=captureClassroomToolState(current);assert(after.ok);
    return{output:{status:'confirmed',english:'The learner participation was recorded. Continue naturally.'},snapshot:current,execution:{type:'tool.advance' as const,requestId:request.id,callId,before:before.snapshot.context,after:after.snapshot.context}};
   },journal:async event=>{journal.push(event);},closed:async()=>{closed++;}};
- const owner=attachClassroomSockets(app,{origin:'http://localhost:8080',open:async()=>lease,config:()=>({key:'fixture-not-real',model:'gpt-live-1',voice:'gleam',childDataReady:true}),connect:()=>new WebSocket(`ws://127.0.0.1:${up.port}`),heartbeatMs:60000,startupMs:2000,closeMs:30,gptAdvanceWaitMs,silencePromptEnabled:silencePromptMs!==undefined,silencePromptMs,connectionProbeMs:60000,createInputFilter,responseProgressMs,...idle});
+ const owner=attachClassroomSockets(app,{origin:'http://localhost:8080',open:async()=>lease,config:()=>({key:'fixture-not-real',model:'gpt-live-1',voice:'gleam',childDataReady:true}),connect:()=>(upstreamSocket=new WebSocket(`ws://127.0.0.1:${up.port}`)),heartbeatMs:60000,startupMs:2000,closeMs:30,gptAdvanceWaitMs,silencePromptEnabled:silencePromptMs!==undefined,silencePromptMs,connectionProbeMs:60000,createInputFilter,responseProgressMs,...idle});
  app.listen(0,'127.0.0.1');await once(app,'listening');const address=app.address();assert(address&&typeof address!=='string');
  const client=new WebSocket(`ws://127.0.0.1:${address.port}/ws/classrooms/${id}`,{headers:{Origin:'http://localhost:8080',Cookie:`teeko_session=${'f'.repeat(43)}`}});client.on('error',()=>{});client.on('message',raw=>down.push(JSON.parse(raw.toString()) as Wire));
  await once(client,'open');await waitFor(()=>down.some(e=>e.type==='ready')&&sent.some(e=>e.type==='session.commentary.append'));
  const flush=async()=>{assert(peer);const pong=once(peer,'pong');peer.ping('flush');await pong;await new Promise(resolve=>setTimeout(resolve,30));};
  return {client,down,sent,transcripts,journal,id,flush,get toolCalls(){return toolCalls;},get released(){return closed;},
+  blockUpstream(){assert(upstreamSocket);Object.defineProperty(upstreamSocket,'bufferedAmount',{configurable:true,value:300000});},
   ackThinking(event:Wire){peer!.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));},
   input(sample:number,count=1){for(let i=0;i<count;i++)client.send(JSON.stringify({type:'audio',audio:pcm(sample)}));},
   output(sample:number,ms=100){peer!.send(JSON.stringify({type:'session.output_audio.delta',delta:pcm(sample,ms)}));},
@@ -777,4 +778,65 @@ test('the idle deadline still releases a connection while presence is deferred b
   assert(f.sent.some(e=>e.type==='session.close'));
   assert(f.journal.some(e=>e.name==='voice_closed'&&e.details?.errorCode==='learner_inactive'));
  }finally{clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+
+test('input pipeline traces pair each server sequence with its PCM and current page',async()=>{
+ const traced:Array<{sequence:number;contextKey:string;sample:number}>=[];
+ const f=await fixture(false,undefined,false,'paper-glider',()=>({
+  process(frame,trace){assert(trace);traced.push({...trace,sample:frame.readInt16LE(0)});const filtered=Buffer.from(frame);for(let i=0;i<filtered.length;i+=2)filtered.writeInt16LE(frame.readInt16LE(i)/2,i);return filtered;},close(){},
+ }));
+ try{
+  f.client.send(JSON.stringify({type:'audio',audio:pcm(100),inputSequence:11,captureGapMs:0}));
+  f.client.send(JSON.stringify({type:'audio',audio:pcm(200),inputSequence:13,captureGapMs:200}));
+  await waitFor(()=>f.sent.filter(e=>e.type==='session.input_audio.append').length===2);
+  await f.advance(true);
+  f.client.send(JSON.stringify({type:'audio',audio:pcm(300),inputSequence:14,captureGapMs:100}));
+  await waitFor(()=>f.sent.filter(e=>e.type==='session.input_audio.append').length===3);
+  assert.deepEqual(traced,[{sequence:1,contextKey:`${f.id}:1:0`,sample:100},{sequence:2,contextKey:`${f.id}:1:0`,sample:200},{sequence:3,contextKey:`${f.id}:1:1`,sample:300}]);
+  assert.deepEqual(f.sent.filter(e=>e.type==='session.input_audio.append').map(e=>e.audio),[pcm(50),pcm(100),pcm(150)]);
+ }finally{await f.close();}
+ const stats=f.journal.filter(e=>e.name==='voice_input_diagnostics').map(e=>e.details?.inputStats);
+ const first=stats.find(s=>s?.firstFrameSequence===1),second=stats.find(s=>s?.firstFrameSequence===3);
+ assert(first);assert(second);
+ assert.equal(first.lastFrameSequence,2);assert.equal(first.providerSentFrames,2);assert.equal(first.missingClientFrames,1);assert.equal(first.maxCaptureGapMs,200);
+ assert.equal(typeof first.maxFilterMs,'number');assert.equal(typeof first.totalFilterMs,'number');
+ assert.equal(second.lastFrameSequence,3);assert.equal(second.providerSentFrames,1);assert.equal(second.missingClientFrames,0);
+});
+
+test('input pipeline mute skips the filter and capture hook but preserves received frame numbering',async()=>{
+ const captured:Array<{sequence:number;sample:number}>=[];let closed=0;
+ const f=await fixture(false,undefined,false,'paper-glider',()=>({
+  process(frame,trace){assert(trace);captured.push({sequence:trace.sequence,sample:frame.readInt16LE(0)});return frame;},close(){closed++;},
+ }));
+ try{
+  f.client.send(JSON.stringify({type:'audio',audio:pcm(100),inputSequence:1,captureGapMs:0}));await f.flush();
+  f.client.send(JSON.stringify({type:'mute',muted:true}));await f.flush();
+  f.client.send(JSON.stringify({type:'audio',audio:pcm(200),inputSequence:2,captureGapMs:100}));await f.flush();
+  assert.deepEqual(captured,[{sequence:1,sample:100}]);
+  assert.equal(f.sent.filter(e=>e.type==='session.input_audio.append').length,1);
+  f.client.send(JSON.stringify({type:'mute',muted:false}));await f.flush();
+  f.client.send(JSON.stringify({type:'audio',audio:pcm(300),inputSequence:3,captureGapMs:100}));
+  await waitFor(()=>f.sent.filter(e=>e.type==='session.input_audio.append').length===2);
+  assert.deepEqual(captured,[{sequence:1,sample:100},{sequence:3,sample:300}]);
+  assert.deepEqual(f.sent.filter(e=>e.type==='session.input_audio.append').map(e=>e.audio),[pcm(100),pcm(300)]);
+  assert.equal(f.transcripts.length,0);
+ }finally{await f.close();}
+ const stats=f.journal.find(e=>e.name==='voice_input_diagnostics'&&e.details?.inputStats?.frameCount===3)?.details?.inputStats;
+ assert(stats);assert.equal(stats.firstFrameSequence,1);assert.equal(stats.lastFrameSequence,3);
+ assert.equal(stats.mutedFrames,1);assert.equal(stats.providerSentFrames,2);assert.equal(stats.providerSendFailures,0);assert.equal(stats.missingClientFrames,0);assert.equal(closed,1);
+});
+
+test('input pipeline journals a failed upstream send before closing the connection',async()=>{
+ const traced:number[]=[];
+ const f=await fixture(false,undefined,false,'paper-glider',()=>({process(frame,trace){assert(trace);traced.push(trace.sequence);return frame;},close(){}}));
+ try{
+  f.blockUpstream();f.client.send(JSON.stringify({type:'audio',audio:pcm(100),inputSequence:1,captureGapMs:0}));
+  await waitFor(()=>f.released===1);
+  assert.deepEqual(traced,[1]);
+  assert.equal(f.sent.some(e=>e.type==='session.input_audio.append'),false);
+  const stats=f.journal.find(e=>e.name==='voice_input_diagnostics'&&e.details?.inputStats?.frameCount===1)?.details?.inputStats;
+  assert(stats);assert.equal(stats.firstFrameSequence,1);assert.equal(stats.lastFrameSequence,1);assert.equal(stats.providerSentFrames,0);assert.equal(stats.providerSendFailures,1);
+  assert(f.journal.some(e=>e.name==='voice_closed'&&e.details?.errorCode==='transport_error'));
+ }finally{await f.close();}
 });
