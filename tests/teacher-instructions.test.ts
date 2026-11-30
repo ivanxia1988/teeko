@@ -16,6 +16,14 @@ test('topic teacher receives voice-only guidance in both full and compact contex
  assert.equal(JSON.parse(buildTeacherGuidance(teacherSnapshot(),teacherConfig,readTeachingState({},'starter'))).interaction,undefined);
 });
 
+test('topic camera mentions require the learner request or the current activity and a current observation',()=>{
+ const prompt=buildTeacherInstructions({...teacherSnapshot(),course:TOPIC_ROBOT_COURSE},teacherConfig);
+ assert.match(prompt,/The interface shows camera status/);
+ assert.match(prompt,/Discuss the learner camera view only when the learner directly asks about it or the current activity explicitly uses it/);
+ assert.match(prompt,/Require a current verified observation for any visual claim/);
+ assert.match(prompt,/During a greeting or quiet wait, stay on the current activity/);
+});
+
 test('teacher instructions combine fixed rules, actual level policy, user preference and untrusted task data',()=>{
  const initial=teacherSnapshot();
  const starter=buildTeacherInstructions(initial,teacherConfig);
