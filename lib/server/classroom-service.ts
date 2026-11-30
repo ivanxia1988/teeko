@@ -15,7 +15,7 @@ import {captureClassroomSelection} from '../classroom-event-input';
 import {captureClassroomPoint,type ClassroomPointRequest} from '../classroom-point';
 import {canHighlightRobotWings} from './classroom-live-highlight';
 import {classroomPointDiagnosticsBodySchema,type ClassroomPointDiagnosticEvent} from '../classroom-point-diagnostics';
-import { classroomControl, isReadingSupportRequest, normalizeClassroomSpeech, readingNavigation, spokenReadingPageTurn, spokenTaskAttempt } from './classroom-teaching';
+import { classroomControl, isReadingSupportRequest, normalizeClassroomSpeech, readingNavigation, requestedLearnerCamera, spokenReadingPageTurn, spokenTaskAttempt } from './classroom-teaching';
 import {isOpenClassroomConversation,isReadingRecital,isReadingStep,nextTeachingPageStep} from '../classroom-reading';
 import {resolvePublishedTeacher} from './admin-service';
 import type {FrozenTeacherConfig} from '../teacher-agent';
@@ -502,7 +502,7 @@ export class ClassroomService {
       }
       return;
     }
-    if(requestedClassroomReview(event.text))return;
+    if(requestedClassroomReview(event.text)||state.preferences.provider==='openai'&&isTopicCourse(state.course)&&requestedLearnerCamera(event.text))return;
     const current=step&&state.status==='active'&&state.connectionEpoch===epoch&&event.contextKey===`${id}:${epoch}:${state.stepIndex}`;
     let highlights=current?requestedHighlights(event.text,state.course,step.pageId):null;
     if(current&&!highlights){

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classroomControl, spokenReadingPageTurn, spokenTaskAttempt, topicTeacherInvitation } from '../lib/server/classroom-teaching.ts';
+import { classroomControl, requestedLearnerCamera, spokenReadingPageTurn, spokenTaskAttempt, topicTeacherInvitation } from '../lib/server/classroom-teaching.ts';
 import { PICNIC_COURSE, PICNIC_COURSE_V1 } from '../lib/server/course-catalog.ts';
 import { classroomInstructions } from '../lib/server/classroom-runtime.ts';
 import type { ClassroomSnapshot } from '../lib/classroom-contract.ts';
@@ -9,6 +9,14 @@ import * as teaching from '../lib/server/classroom-teaching';
 
 const words=['apple','banana','strawberry'];
 const naming=PICNIC_COURSE_V1.steps[1];
+test('only explicit questions about the learner camera are recognized',()=>{
+ for(const text of ['What can you see on my camera?','Can you see me now?','Teeko, what am I holding?','老师你现在能看到我吗？','镜头里能看到什么？','我手里拿着什么？']){
+  assert.equal(requestedLearnerCamera(text),true,text);
+ }
+ for(const text of ['Have you ever seen a shooting star?','What do you see in the picture?','No, I do not want you to see me.','你看得到课本吗？','请别看我','Can you see the orange square on the page?']){
+  assert.equal(requestedLearnerCamera(text),false,text);
+ }
+});
 test('topic questions and short invitations survive a later acknowledgment',()=>{
  for(const text of [
   'Nice example. What did the drone do? Thanks for sharing!',

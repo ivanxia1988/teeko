@@ -3,6 +3,16 @@ import {isReadingStep} from '../classroom-reading';
 
 export const normalizeClassroomSpeech=(text:string)=>text.toLowerCase().replace(/[^a-z\u4e00-\u9fff ]/g,' ').replace(/\s+/g,' ').trim();
 
+/** Require a direct request about the learner camera, not a lesson illustration. */
+export function requestedLearnerCamera(text:string):boolean{
+ const input=normalizeClassroomSpeech(text);
+ const english=input.replace(/^(?:hey )?(?:teeko|teacher) /,'').replace(/^please | please$/g,'');
+ if(/^(?:can|could|do) you see (?:me|my face|my camera|(?:what|the thing) i am (?:holding|showing))(?: now| on (?:my|the) camera| in (?:my|the) video)?$/.test(english))return true;
+ if(/^(?:what (?:can|do) you see (?:in|on|through|from) (?:my|the) (?:camera|video)(?: now)?|what (?:am i|i m|i am) (?:holding|showing)(?: (?:up|now|on camera|in my hand))?|look (?:in|at) my camera)$/.test(english))return true;
+ const chinese=input.replace(/ /g,'').replace(/^老师|^teeko/,'');
+ return /^(?:请)?你?(?:(?:现在)?(?:能|可以|有)?(?:看见|看到|看得见)(?:我|我的脸)(?:吗|么|了吗)|(?:能|可以)?(?:看见|看到|看得见)(?:摄像头|镜头|视频)里(?:的)?我(?:吗|么|了吗)|(?:看下|看看|看一下)?(?:我的)?(?:摄像头|镜头|视频)里(?:你)?(?:能)?(?:看到|有)(?:什么|啥)|我(?:手上|手里)?拿(?:着|的)?(?:什么|啥))$/.test(chinese);
+}
+
 /** Controls require a complete request; words inside a story cannot move a task. */
 export function classroomControl(text:string):'skip'|'pause'|null{
  const input=normalizeClassroomSpeech(text);
