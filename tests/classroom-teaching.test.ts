@@ -14,6 +14,7 @@ test('topic questions and short invitations survive a later acknowledgment',()=>
   'Nice example. What did the drone do? Thanks for sharing!',
   'Okay. Tell me one more thing. That was clear.',
   'Now try saying a sample. Nice job!',
+  'Listen: a sample. Now you try.',
   'Would you like to read it with me. I can help.',
   '你看到了什么？谢谢你。',
   '跟我读 a sample。慢慢来。',

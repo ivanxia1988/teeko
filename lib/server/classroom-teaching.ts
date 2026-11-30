@@ -23,7 +23,7 @@ export function spokenReadingPageTurn(text:string):boolean{
 /** A later teacher acknowledgment cannot answer a question on the learner's behalf. */
 export function topicTeacherInvitation(text:string):string|null{
  const sentences=text.match(/[^.!?。！？]+[.!?。！？]*/gu);
- const invitation=/^(?:(?:now|okay|so|well|and)[, ]+)*(?:please )?(?:tell me|go ahead|your turn|have a go|try (?:it|saying|reading|repeating)|(?:can|could|would|do|did|have|will) you\b|(?:what|why|how|when|where|which|who) (?:is|are|can|could|did|do|does|would|will)\b|say (?:it|this|that|the|with me|after me)\b|repeat (?:it|this|that|after me)\b|请(?:你)?(?:说|读|跟|试)|轮到你|跟我读|试着说|你来|告诉我)/iu;
+ const invitation=/^(?:(?:now|okay|so|well|and)[, ]+)*(?:please )?(?:tell me|go ahead|your turn|you try\b|have a go|try (?:it|saying|reading|repeating)|(?:can|could|would|do|did|have|will) you\b|(?:what|why|how|when|where|which|who) (?:is|are|can|could|did|do|does|would|will)\b|say (?:it|this|that|the|with me|after me)\b|repeat (?:it|this|that|after me)\b|请(?:你)?(?:说|读|跟|试)|轮到你|跟我读|试着说|你来|告诉我)/iu;
  return sentences?.map(sentence=>sentence.trim()).findLast(sentence=>/[?？][!！?？]*$/.test(sentence)||invitation.test(sentence))??null;
 }
 const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
