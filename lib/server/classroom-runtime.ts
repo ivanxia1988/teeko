@@ -14,7 +14,7 @@ import type { VoiceLease } from './classroom-sockets';
 import { refreshClassroom } from './classroom-events';
 import {createOpenAIClassroomVision} from './classroom-vision-openai';
 import {initializeTeacherAgents,resolvePublishedTeacher} from './admin-service';
-import {buildTeacherInstructions,buildTeacherGuidance,type TeacherTeachingState} from '../teacher-instructions';
+import {buildTeacherInstructions,topicWarmupRemaining,buildTeacherGuidance,type TeacherTeachingState} from '../teacher-instructions';
 import {DEFAULT_TEACHER_POLICY,type FrozenTeacherConfig} from '../teacher-agent';
 import {createTeacherAssessment,type TeacherAssessment} from './teacher-assessment';
 import {classroomControl,readingNavigation} from './classroom-teaching';
@@ -92,6 +92,7 @@ export async function openClassroomVoice(request:Request,id:string):Promise<Voic
   return {id,epoch:lease.epoch,provider:lease.snapshot.preferences.provider,nativeApplicationInputs:true,configuration,...(route?{model:route.realtime.model}:{}),
     voice:teacher.config?.voices[lease.snapshot.preferences.provider]?.[lease.snapshot.preferences.voice]??(lease.snapshot.preferences.provider==='grok'?(lease.snapshot.preferences.voice==='male'?'rex':'eve'):lease.snapshot.preferences.provider==='qwen'?(lease.snapshot.preferences.voice==='male'?'Aiden':'Jennifer'):(lease.snapshot.preferences.voice==='male'?'meridian':'gleam')),
     ...(observe?{observe}:{}),
+    topicWarmupRemaining:topicWarmupRemaining(snapshot,teacher.state),
     thinkingSeconds:(teacher.config?.policy??DEFAULT_TEACHER_POLICY).levels[teacher.state.level].thinkingSeconds,
     teachingGuidance:buildTeacherGuidance(snapshot,teacher.config,teacher.state),
     instructions:prompt.instructions,
@@ -106,7 +107,7 @@ export async function openClassroomVoice(request:Request,id:string):Promise<Voic
     }} : {}),
     remainingMs:lease.snapshot.remainingSeconds*1000,snapshot:lease.snapshot,
     started:async sessionId=>{await service.providerStarted(user.id,id,lease.epoch,lease.ownerToken,sessionId);},
-    heartbeat:async()=>{if(!await active())return null;const snapshot=await service.heartbeat(user.id,id,lease.epoch,lease.ownerToken);if(!snapshot)return null;const current=await service.teacherRuntime(user.id,id);const chalk=lease.snapshot.preferences.provider==='qwen'?chalkReader.peek(snapshot):null;return{thinkingSeconds:(current.config?.policy??DEFAULT_TEACHER_POLICY).levels[current.state.level].thinkingSeconds,snapshot,instructions:classroomInstructions(snapshot,current.config,current.state),teachingGuidance:buildTeacherGuidance(snapshot,current.config,current.state),...(chalk?{chalk}:{})};},
+    heartbeat:async()=>{if(!await active())return null;const snapshot=await service.heartbeat(user.id,id,lease.epoch,lease.ownerToken);if(!snapshot)return null;const current=await service.teacherRuntime(user.id,id);const chalk=lease.snapshot.preferences.provider==='qwen'?chalkReader.peek(snapshot):null;return{topicWarmupRemaining:topicWarmupRemaining(snapshot,current.state),thinkingSeconds:(current.config?.policy??DEFAULT_TEACHER_POLICY).levels[current.state.level].thinkingSeconds,snapshot,instructions:classroomInstructions(snapshot,current.config,current.state),teachingGuidance:buildTeacherGuidance(snapshot,current.config,current.state),...(chalk?{chalk}:{})};},
     ...(snapshot.course.topic&&snapshot.preferences.provider==='openai'?{continueTopicAfterSilence:async(stepIndex:number,current:()=>boolean)=>{
       if(await active()&&current()&&await service.continueTopicAfterSilence(user.id,id,lease.epoch,lease.ownerToken,stepIndex,current))await refreshClassroom(id);
     }}:{}),

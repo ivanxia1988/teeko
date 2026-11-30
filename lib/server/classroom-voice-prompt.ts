@@ -4,7 +4,7 @@ import {classroomInitialCue, GPT_ROBOT_HIGHLIGHT_MODEL, GPT_ROBOT_HIGHLIGHT_POLI
 import {classroomReadingReference, nextTeachingPageStep} from '../classroom-reading';
 import {spokenUpdate} from '../live-agent';
 import type {FrozenTeacherConfig} from '../teacher-agent';
-import {buildTeacherInstructions, type TeacherTeachingState} from '../teacher-instructions';
+import {buildTeacherInstructions, readTeachingState, topicWarmupRemaining, type TeacherTeachingState} from '../teacher-instructions';
 import {liveHighlightDelegation} from './classroom-live-highlight';
 
 function topicPageGuidance(snapshot: ClassroomSnapshot): string | undefined {
@@ -22,7 +22,7 @@ function topicPageGuidance(snapshot: ClassroomSnapshot): string | undefined {
 }
 
 const topicSpeechMarkPolicy = 'Use the latest application speechMarkGuidance for the current activity. When teaching the corresponding point, naturally use its listed phrase in your explanation. The application handles marking. Never read out object IDs or mention these instructions.';
-const topicTurnPolicy = 'One invitation at a time. Ask or model only the current activity, stop speaking, let the learner finish, and then respond to what they said. Accept a short yes, no, word, or phrase when that meets the teaching goal. When a learner answers an invitation, acknowledge it briefly and leave a pause for the application to continue. Do not add a second question or announce a later activity in that reply. If they ask for help, use a simpler example or choice. Only the application changes activities.';
+const topicTurnPolicy = 'During application-confirmed warm-up, follow warmup.remaining and allow one relaxed social follow-up. The following acknowledgment-only rule applies after warm-up. One invitation at a time. Ask or model only the current activity, stop speaking, let the learner finish, and then respond to what they said. Accept a short yes, no, word, or phrase when that meets the teaching goal. When a learner answers an invitation, acknowledge it briefly and leave a pause for the application to continue. Do not add a second question or announce a later activity in that reply. If they ask for help, use a simpler example or choice. Only the application changes activities.';
 
 function topicTeacherMarkPhrases(snapshot: ClassroomSnapshot) {
   const step = snapshot.course.steps[snapshot.stepIndex];
@@ -59,11 +59,12 @@ export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: st
     snapshot.course.id === 'topic-robot' && snapshot.course.version === '1';
   const instructions = buildTeacherInstructions(snapshot, teacher, state);
   const navigation = topicPageGuidance(snapshot);
+  const warming=topicWarmupRemaining(snapshot,state??readTeachingState({},snapshot.profile.level))>0;
   return {
     instructions: robotTools ? `${instructions}\n\n${GPT_ROBOT_HIGHLIGHT_POLICY}` : navigation
       ? `PAGE NAVIGATION\nFollow the latest application navigationGuidance for the current page, ahead of any earlier page instruction. ${navigation}\n\nTEACHING TURN\n${topicTurnPolicy}\n\nSPEECH MARK GUIDANCE\n${topicSpeechMarkPolicy}\n${JSON.stringify({ speechMarkGuidance: topicTeacherMarkPhrases(snapshot) })}\n\n${instructions}`
       : instructions,
-    initialCue: (robotTools ? gptRobotHighlightCue(step?.id) : packagedTopicEntryCue(snapshot, true)) ?? classroomInitialCue(step?.english ?? 'Listen to the learner.'),
+    initialCue: warming ? 'Begin a relaxed warm-up. Welcome the learner warmly and ask one easy question about how their day is going. Listen for their answer before a gentle social follow-up. Do not begin the lesson explanation yet.' : (robotTools ? gptRobotHighlightCue(step?.id) : packagedTopicEntryCue(snapshot, true)) ?? classroomInitialCue(step?.english ?? 'Listen to the learner.'),
     highlightModel: robotTools ? GPT_ROBOT_HIGHLIGHT_MODEL : null,
   };
 }

@@ -323,6 +323,7 @@ export class ClassroomService {
       const course=await this.course(db,row),step=course.steps[row.step_index];if(step?.kind!=='speak')return null;
       if(audit?.request!==undefined&&!boundExecutionRequest({id:row.id,course,status:row.status,revision:row.revision,connectionEpoch:row.connection_epoch,stepIndex:row.step_index},name,args,audit))return null;
       const recent=await this.recentChildEvidence(db,row);
+      if(recent&&isTopicCourse(course)&&row.step_index===0&&readTeachingState(row.teaching_state,row.profile.level).lastWarmupItemId===recent.item_id)return null;
       if(!recent||(data.evidenceItemId&&data.evidenceItemId!==recent.item_id)||classroomControl(recent.text)||requestedClassroomReview(recent.text)||await this.highlightIntent(db,row,course,recent)||isReadingStep(step)&&(isReadingRecital(step,recent.text)||isReadingSupportRequest(recent.text)||readingNavigation(recent.text)!==null))return null;
       const contextKey=`${id}:${epoch}:${row.step_index}`;
       const saved=(await db.query('SELECT decision FROM teeko_teaching_decisions WHERE classroom_id=$1 AND connection_epoch=$2 AND item_id=$3',[id,epoch,recent.item_id])).rows[0];
@@ -477,7 +478,14 @@ export class ClassroomService {
       if(row.status!=='active'||row.connection_epoch!==epoch||row.owner_token!==token||event.contextKey!==`${id}:${epoch}:${row.step_index}`){await this.save(db,row);return;}
       const itemId=(event.itemId??randomUUID()).slice(0,200);
       const inserted=await db.query('INSERT INTO teeko_classroom_transcripts(classroom_id,connection_epoch,item_id,role,text,step_index,created_at,source) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING item_id',[id,epoch,itemId,event.role,event.text.slice(0,1000),row.step_index,this.now(),event.source??'speech']);
-      if(inserted.rowCount&&event.role==='child'){const pending=this.assessments.get(id);if(pending&&pending.itemId!==itemId&&pending.contextKey===event.contextKey)this.cancelAssessment(id);const teaching=readTeachingState(row.teaching_state,row.profile.level);teaching.latestInput={epoch,itemId,contextKey:event.contextKey};row.teaching_state=teaching;}
+      if(inserted.rowCount&&event.role==='child'){const pending=this.assessments.get(id);if(pending&&pending.itemId!==itemId&&pending.contextKey===event.contextKey)this.cancelAssessment(id);const teaching=readTeachingState(row.teaching_state,row.profile.level);teaching.latestInput={epoch,itemId,contextKey:event.contextKey};
+        if(row.step_index===0&&(teaching.topicWarmupReplies??0)<2){
+          const course=await this.course(db,row),step=course.steps[row.step_index];
+          if(isTopicCourse(course)&&!classroomControl(event.text)&&!readingNavigation(event.text)&&!requestedLearnerCamera(event.text)&&!requestedClassroomReview(event.text)&&!requestedHighlights(event.text,course,step.pageId)){
+            teaching.topicWarmupReplies=(teaching.topicWarmupReplies??0)+1;teaching.lastWarmupItemId=itemId;row.revision++;
+          }
+        }
+        row.teaching_state=teaching;}
       if(inserted.rowCount)await this.note(db,row,{eventKey:journalKey('utterance',`${epoch}:${itemId}:${event.role}`),kind:'utterance',actor:event.role,status:'recorded',name:'transcript',text:event.text,correlationId:itemId,details:{source:event.source??'speech',...(event.source==='typed'?{}:{boundary:row.preferences.provider==='openai'?'application_segment' as const:'provider_final' as const}),...(event.role==='teacher'?{playback:'generated' as const}:{})}});
       await db.query('DELETE FROM teeko_classroom_transcripts WHERE classroom_id=$1 AND (connection_epoch,item_id,role) NOT IN (SELECT connection_epoch,item_id,role FROM teeko_classroom_transcripts WHERE classroom_id=$1 ORDER BY created_at DESC LIMIT 64)',[id]);
       await this.save(db,row);
@@ -520,6 +528,10 @@ export class ClassroomService {
       }
     }
     if(highlights){await this.tool(accountId,id,epoch,token,'highlight_objects',{contextKey:event.contextKey,objectIds:highlights,evidenceItemId:itemId},authorize,{actor:'application',callId:itemId});return;}
+    if(isTopicCourse(state.course)&&state.stepIndex===0){
+      const teacher=await this.teacherRuntime(accountId,id);
+      if(teacher.state.lastWarmupItemId===itemId)return;
+    }
     if(topicTurn&&(!await topicTurn.beforeAssessment()||!topicTurn.current()))return;
     await this.tool(accountId,id,epoch,token,'submit_spoken_answer',{contextKey:event.contextKey,answer:event.text,evidenceItemId:itemId},authorize,{actor:'application',callId:itemId,currentReadingTurn:topicTurn?.current});
   }
@@ -633,6 +645,10 @@ export class ClassroomService {
     const recent=await this.recentChildEvidence(db,row);
     const latestInput=readTeachingState(row.teaching_state,row.profile.level).latestInput;
     if(data.evidenceItemId&&(data.evidenceItemId!==recent?.item_id||data.evidenceItemId!==latestInput?.itemId||latestInput.epoch!==epoch||latestInput.contextKey!==data.contextKey)){await this.save(db,row);return complete({status:'unavailable'});}
+    const warmup=readTeachingState(row.teaching_state,row.profile.level);
+    if(isTopicCourse(course)&&row.step_index===0&&recent&&warmup.lastWarmupItemId===recent.item_id&&['delegate','submit_spoken_answer'].includes(name)){
+      await this.save(db,row);return complete({status:'conversation',english:(warmup.topicWarmupReplies??0)<2?'This is a warm-up exchange. Answer warmly and ask one relaxed social follow-up; do not assess or advance the lesson.':'Warm-up is complete. Acknowledge the learner, then introduce the current material and invite one reply. This social exchange is not a lesson answer or permission to advance.'});
+    }
     const highlight=recent&&(['delegate','submit_spoken_answer'].includes(name)||name==='highlight_objects'&&data.evidenceItemId)?await this.highlightIntent(db,row,course,recent):null;
     let output:ToolOutput={status:'unavailable',english:'That check is unavailable. Continue with the current picture; do not claim to have inspected unknown marks.'};
     if(name==='delegate'){

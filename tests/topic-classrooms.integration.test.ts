@@ -28,6 +28,38 @@ async function fixture(t:TestContext){
  return{pool,owner,other,service,advance:()=>{clock=new Date(clock.getTime()+1000);}};
 }
 
+test('topic warmup holds the first completed exchange and counts each valid input once',{skip:!database},async t=>{
+ const {service,pool,owner}=await fixture(t);
+ const created=await service.create(owner,'topic-robot',{...DEFAULT_CLASSROOM_PREFERENCES,provider:'openai'});
+ const lease=await service.claim(owner,created.id),contextKey=`${created.id}:${lease.epoch}:0`;
+ const event={role:'child' as const,text:'I am happy today.',final:true,itemId:'warmup-one',contextKey,source:'speech' as const};
+ await service.receiveTranscript(owner,created.id,lease.epoch,lease.ownerToken,event);
+ await service.receiveTranscript(owner,created.id,lease.epoch,lease.ownerToken,event);
+ assert.equal((await service.get(owner,created.id)).stepIndex,0);
+ assert.equal((await service.teacherRuntime(owner,created.id)).state.topicWarmupReplies,1);
+ const socialCheck=await service.tool(owner,created.id,lease.epoch,lease.ownerToken,'submit_spoken_answer',{contextKey,answer:event.text,evidenceItemId:event.itemId});
+ assert.equal(socialCheck.output.status,'conversation');
+ assert.deepEqual((await service.get(owner,created.id)).outcomes,[]);
+ for(const [itemId,text] of [['camera-question','Can you see me now?'],['review-question','What did we learn?']]){
+  await service.transcript(owner,created.id,lease.epoch,lease.ownerToken,{...event,itemId,text});
+ }
+ assert.equal((await service.teacherRuntime(owner,created.id)).state.topicWarmupReplies,1);
+ await service.transcript(owner,created.id,lease.epoch,lease.ownerToken,{...event,itemId:'warmup-two',text:'I like building robots.'});
+ assert.equal((await service.teacherRuntime(owner,created.id)).state.topicWarmupReplies,2);
+ const second=await service.tool(owner,created.id,lease.epoch,lease.ownerToken,'submit_spoken_answer',{contextKey,answer:'I like building robots.',evidenceItemId:'warmup-two'});
+ assert.equal(second.output.status,'conversation');
+ assert.equal((await service.get(owner,created.id)).stepIndex,0);
+ await service.release(owner,created.id,lease.epoch,lease.ownerToken);
+ const paused=await service.get(owner,created.id);
+ await service.action(owner,created.id,{eventId:randomUUID(),expectedRevision:paused.revision,type:'resume'});
+ const next=await service.claim(owner,created.id);
+ assert.equal((await service.teacherRuntime(owner,created.id)).state.topicWarmupReplies,2);
+ await service.transcript(owner,created.id,lease.epoch,lease.ownerToken,{...event,itemId:'old-epoch'});
+ assert.equal((await service.teacherRuntime(owner,created.id)).state.topicWarmupReplies,2);
+ assert.equal((await pool.query("SELECT count(*)::int AS count FROM teeko_classroom_transcripts WHERE classroom_id=$1 AND item_id='old-epoch'",[created.id])).rows[0].count,0);
+ assert(next.epoch>lease.epoch);
+});
+
 test('published topic courses are isolated and each new session starts from its first activity',{skip:!database},async t=>{
  const {service,pool,owner,other}=await fixture(t);
  assert.deepEqual((await service.topics()).map(topic=>topic.id),['topic-robot','topic-picnic']);
