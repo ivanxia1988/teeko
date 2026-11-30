@@ -19,6 +19,7 @@ export const CLASSROOM_VOICE_ERRORS = {
   lease_check_failed: '课堂连接状态检查失败，请重新连接。',
   session_persist_failed: '无法保存语音连接状态，请重新连接。',
   audio_sync_timeout: '老师的声音暂时无法重新同步，请重新连接课堂。',
+  learner_inactive: '有一会儿没收到你的回应，我先暂停了。准备好后可以继续，课堂进度会保留。',
   deadline_reached: '本次课堂已到时间，请查看课堂小结。',
 } as const;
 export type ClassroomVoiceErrorCode = keyof typeof CLASSROOM_VOICE_ERRORS;
