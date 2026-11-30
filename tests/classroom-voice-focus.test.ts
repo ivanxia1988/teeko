@@ -71,3 +71,29 @@ test('a processor that cannot initialize is disposed', () => {
   assert.throws(() => createFilter(), /fixture error/);
   assert.deepEqual(calls.at(-1), ['dispose']);
 });
+
+test('the PCM adapter preserves quiet speech samples without applying its own volume gate', () => {
+  const { sdk } = fakeSdk();
+  const filter = voiceFocus.createVoiceFocusReviewFactory(env, () => ({ ...sdk, Processor: class extends sdk.Processor {
+    process(samples: Float32Array) {
+      assert.equal(samples[0], 1 / 32768);
+      assert.equal(samples[1], -64 / 32768);
+    }
+  } }))();
+  try {
+    const input = Buffer.alloc(4800);
+    for (let i = 0; i < 2400; i++) input.writeInt16LE(i % 2 ? -64 : 1, i * 2);
+    assert.deepEqual(filter.process(input), input);
+  } finally { filter.close(); }
+});
+
+test('non-finite SDK output is rejected instead of returning corrupted PCM', () => {
+  for (const sample of [NaN, Infinity, -Infinity]) {
+    const { sdk } = fakeSdk();
+    const filter = voiceFocus.createVoiceFocusReviewFactory(env, () => ({ ...sdk, Processor: class extends sdk.Processor {
+      process(samples: Float32Array) { samples[1200] = sample; }
+    } }))();
+    try { assert.throws(() => filter.process(Buffer.alloc(4800)), /Invalid Voice Focus PCM sample/); }
+    finally { filter.close(); }
+  }
+});
