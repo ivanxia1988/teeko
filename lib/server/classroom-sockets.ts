@@ -3,6 +3,7 @@ import {classroomAdvanceCue, CLASSROOM_SILENCE_CUE, gptRobotHighlightCue} from '
 import {buildLiveHighlightResponsesInstructions, liveHighlightTarget, LiveHighlightResponses} from './classroom-live-highlight';
 import {gptClassroomContextText, gptClassroomDelegation, packagedTopicEntryCue} from './classroom-voice-prompt';
 import {isReadingStep} from '../classroom-reading';
+import {isTopicCourse} from '../topic-learning';
 import {ClassroomAudioDiagnostics} from './classroom-audio-diagnostics';
 import {ClassroomSilencePrompt} from './classroom-silence';
 import {ClassroomDiagnosticTrace,type DiagnosticSpan} from './classroom-diagnostic-trace';
@@ -149,8 +150,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
   const wss = new WebSocketServer({ noServer: true, maxPayload: CLASSROOM_VISION_MAX_BASE64+4096, perMessageDeflate: false });
   const connections = new Set<() => Promise<void>>();
   let closing = false, pending = 0;
-  const isWhalePreview = (lease: VoiceLease) => lease.provider === 'openai' &&
-    lease.snapshot.course.id === 'whale-snot-drones' && !lease.labCompletedSpeech && options.sessionCookieName !== 'teeko_lab';
+  const isTopicGptConnection = (lease: VoiceLease) => lease.provider === 'openai' &&
+    isTopicCourse(lease.snapshot.course) && !lease.labCompletedSpeech && options.sessionCookieName !== 'teeko_lab';
   const upgrade = async (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on('error', () => {});
     const url = new URL(request.url ?? '/', options.origin), match = pathPattern.exec(url.pathname);
@@ -176,7 +177,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       const captured = lease;
       let inputFilter: ClassroomInputFilter | undefined, filterInitFailed = false;
       try {
-        if (isWhalePreview(captured)) inputFilter = options.createInputFilter?.(captured);
+        if (isTopicGptConnection(captured)) inputFilter = options.createInputFilter?.(captured);
       } catch {
         filterInitFailed = true;
       }
@@ -261,7 +262,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let gptFirstAudioTimer:ReturnType<typeof setTimeout>|undefined;
     type TopicReplyAttempt='initial'|'retry';
     type GptOutputGate={ackId?:string;acknowledged:boolean;lastOutputAt:number;quietMs:number;deadline:ReturnType<typeof setTimeout>;reportedReasons?:Set<GptAudioGateHoldReason>};
-    const tracePlaybackHold = isWhalePreview(lease);
+    const tracePlaybackHold = isTopicGptConnection(lease);
     let playbackHold: { reason: GptAudioGateHoldReason; startedAt: number; contextKey: string } | undefined;
     let gptOutputGate: GptOutputGate | undefined;
     let gptPoint:{id:string;cue:string;context:ClassroomToolRequest['context'];activity:number;inputSequence:number;expiresAtMs:number}|null=null;

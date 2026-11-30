@@ -14,13 +14,14 @@ import type {ClassroomSnapshot} from '../lib/classroom-contract';
 type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:string;playbackId?:number;classroom?:ClassroomSnapshot};
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
-async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number){
+async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
  const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined;
  let toolCalls=0;
  const {bundledTopicContent,loadTopicContent}=await import('../lib/server/topic-content');
  const whale=(await bundledTopicContent()).courses.find(c=>c.id==='whale-snot-drones')!;
  const course=packagedReading==='whale'?whale:packagedReading==='paper-glider'?(await loadTopicContent('courses/drafts')).courses.find(c=>c.id==='paper-glider')!
+  :packagedReading==='built-in-topic'?{...ROBOT_READING_COURSE,id:'topic-robot'}
   :packagedReading?{...ROBOT_READING_COURSE,topic:{category:'science' as const,difficulty:'starter' as const}}:ROBOT_READING_COURSE;
  let current=teacherSnapshot({id,course,stepIndex:0,...(typeof packagedReading==='string'?{preferences:{provider:'openai' as const,language:'english' as const,style:'gentle' as const,voice:'female' as const,soundEffects:false}}:{})});
  const reference=()=>({snapshot:current,instructions:`Synthetic task ${current.stepIndex}.`});
@@ -51,15 +52,17 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
  };
 }
 
-test('voice focus feeds the same 100 ms filtered frames to GPT and the classroom speech gate',async()=>{
+for (const topic of ['whale','paper-glider','built-in-topic'] as const) {
+ test(`voice focus feeds the same 100 ms filtered frames to GPT and the classroom speech gate for ${topic}`,async()=>{
  let closed=0;
- const f=await fixture(false,undefined,false,'whale',()=>({
+ const f=await fixture(false,undefined,false,topic,()=>({
   process:frame=>frame.readInt16LE(0)===1500?Buffer.alloc(frame.length):frame,
   close:()=>{closed++;},
  }));
  try {
   f.input(1500,2);
   await waitFor(()=>f.sent.filter(event=>event.type==='session.input_audio.append').length===2);
+  assert(f.journal.some(event=>event.name==='voice_input_filter'&&event.details?.state==='active'));
   assert.deepEqual(f.sent.filter(event=>event.type==='session.input_audio.append').map(event=>event.audio),[pcm(0),pcm(0)]);
   assert.equal(f.down.some(event=>event.type==='interrupt'),false);
   f.input(2500);
@@ -72,7 +75,8 @@ test('voice focus feeds the same 100 ms filtered frames to GPT and the classroom
   assert((held?.details?.durationMs??0)>0);
  } finally {await f.close();}
  assert.equal(closed,1);
-});
+ });
+}
 
 test('voice focus failure is journaled once, releases the filter and restores the baseline for the connection',async()=>{
  let processed=0,closed=0;
@@ -88,26 +92,43 @@ test('voice focus failure is journaled once, releases the filter and restores th
  assert.equal(processed,1);assert.equal(closed,1);
 });
 
-test('voice focus initialization cannot interrupt the baseline or affect another topic',async()=>{
+test('voice focus initialization failure falls back to raw audio for another topic',async()=>{
  let attempts=0;
  const failing=()=>{attempts++;throw new Error('opaque SDK configuration error');};
- const whale=await fixture(false,undefined,false,'whale',failing);
- try {
-  await waitFor(()=>whale.journal.some(event=>event.name==='voice_input_filter'&&event.status==='failed'));
-  whale.input(2000);
-  await waitFor(()=>whale.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2000)));
- } finally {await whale.close();}
- const other=await fixture(false,undefined,false,true,failing);
+ const other=await fixture(false,undefined,false,'paper-glider',failing);
  try {
   other.input(2000);
   await waitFor(()=>other.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2000)));
-  assert(!other.journal.some(event=>event.name==='voice_input_filter'));
+  assert(other.journal.some(event=>event.name==='voice_input_filter'&&event.status==='failed'&&event.details?.state==='baseline'));
  } finally {await other.close();}
  assert.equal(attempts,1);
 });
 
+test('voice focus does not run in a legacy or lab voice session',async()=>{
+ let attempts=0;
+ const unavailable=()=>{attempts++;throw new Error('voice focus should be out of scope');};
+ for (const [lab,topic] of [[false,false],[true,'paper-glider']] as const) {
+  const f=await fixture(lab,undefined,false,topic,unavailable);
+  try {
+   f.input(2000);
+   await waitFor(()=>f.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2000)));
+   assert(!f.journal.some(event=>event.name==='voice_input_filter'));
+  } finally {await f.close();}
+ }
+ assert.equal(attempts,0);
+});
+
+test('voice focus reports a baseline topic session when no processor was configured',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider');
+ try {
+  f.input(2000);
+  await waitFor(()=>f.sent.some(event=>event.type==='session.input_audio.append'&&event.audio===pcm(2000)));
+  assert(f.journal.some(event=>event.name==='voice_input_filter'&&event.status==='recorded'&&event.details?.state==='baseline'));
+ } finally {await f.close();}
+});
+
 test('voice focus rejected background still allows a single silence prompt after browser playback drains',async()=>{
- const f=await fixture(false,undefined,false,'whale',()=>({
+ const f=await fixture(false,undefined,false,'paper-glider',()=>({
   process:frame=>Buffer.alloc(frame.length),close:()=>{},
  }),30);
  const mic=setInterval(()=>f.input(1500),100);
