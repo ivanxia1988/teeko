@@ -107,7 +107,20 @@ export async function openClassroomVoice(request:Request,id:string):Promise<Voic
     }} : {}),
     remainingMs:lease.snapshot.remainingSeconds*1000,snapshot:lease.snapshot,
     started:async sessionId=>{await service.providerStarted(user.id,id,lease.epoch,lease.ownerToken,sessionId);},
-    heartbeat:async()=>{if(!await active())return null;const snapshot=await service.heartbeat(user.id,id,lease.epoch,lease.ownerToken);if(!snapshot)return null;const current=await service.teacherRuntime(user.id,id);const chalk=lease.snapshot.preferences.provider==='qwen'?chalkReader.peek(snapshot):null;return{topicWarmupRemaining:topicWarmupRemaining(snapshot,current.state),thinkingSeconds:(current.config?.policy??DEFAULT_TEACHER_POLICY).levels[current.state.level].thinkingSeconds,snapshot,instructions:classroomInstructions(snapshot,current.config,current.state),teachingGuidance:buildTeacherGuidance(snapshot,current.config,current.state),...(chalk?{chalk}:{})};},
+    heartbeat:async()=>{
+      if(!await active())return null;
+      const snapshot=await service.heartbeat(user.id,id,lease.epoch,lease.ownerToken);
+      if(!snapshot)return null;
+      const current=await service.teacherRuntime(user.id,id);
+      const chalk=lease.snapshot.preferences.provider==='qwen'?chalkReader.peek(snapshot):null;
+      return{
+        topicWarmupRemaining:topicWarmupRemaining(snapshot,current.state),
+        lastWarmupItemId:current.revision===snapshot.revision?current.state.lastWarmupItemId:undefined,
+        thinkingSeconds:(current.config?.policy??DEFAULT_TEACHER_POLICY).levels[current.state.level].thinkingSeconds,
+        snapshot,instructions:classroomInstructions(snapshot,current.config,current.state),
+        teachingGuidance:buildTeacherGuidance(snapshot,current.config,current.state),...(chalk?{chalk}:{}),
+      };
+    },
     ...(snapshot.course.topic&&snapshot.preferences.provider==='openai'?{continueTopicAfterSilence:async(stepIndex:number,current:()=>boolean)=>{
       if(await active()&&current()&&await service.continueTopicAfterSilence(user.id,id,lease.epoch,lease.ownerToken,stepIndex,current))await refreshClassroom(id);
     }}:{}),

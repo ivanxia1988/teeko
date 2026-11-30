@@ -22,6 +22,7 @@ import {classroomBoardContext} from '../classroom-board';
 import type {ClassroomJournalEntry} from '../classroom-journal';
 import { classroomVoiceFailure, type ClassroomVoiceErrorCode } from '../classroom-voice-errors';
 import { createHash, randomUUID } from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -75,7 +76,7 @@ export type VoiceLease = {
     apply(scope:ClassroomSnapshot, callId:string, objectId:string, isCurrent:()=>boolean):Promise<boolean>;
   };
   point?(request:ClassroomPointRequest,isCurrent:()=>boolean):Promise<{accepted:boolean;snapshot:ClassroomSnapshot}>;
-  heartbeat(): Promise<{ thinkingSeconds?:number;topicWarmupRemaining?:number;snapshot: ClassroomSnapshot; instructions: string;teachingGuidance?:string;chalk?:ClassroomChalkCandidate } | null>;
+  heartbeat(): Promise<{ thinkingSeconds?:number;topicWarmupRemaining?:number;lastWarmupItemId?:string;snapshot: ClassroomSnapshot; instructions: string;teachingGuidance?:string;chalk?:ClassroomChalkCandidate } | null>;
   started?(sessionId: string): Promise<void>;
   transcript(event: { role: 'child' | 'teacher'; text: string; final: boolean; itemId?: string; contextKey: string; source: 'speech' | 'typed' },topicTurn?:TopicReadingTurn): Promise<void>;
   continueTopicAfterSilence?(stepIndex:number,current:()=>boolean):Promise<void>;
@@ -230,7 +231,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let requestRecovery:RequestRecovery|null=null,requestRecoveryUsed=false,lastNativeCompletedAt=-Infinity,lastAudibleInputAt=-Infinity;
     let retiredRecoveryResponseId:string|null=null,requireFreshNativeSpeech=false;
     const quarantinedNativeInputs=new Set<string>();
-    let audioStarted=false,imageSent=false,latestSnapshot=lease.snapshot,latestInstructions=lease.instructions;
+    let audioStarted=false,imageSent=false,latestSnapshot=lease.snapshot,latestInstructions=lease.instructions,latestTeachingGuidance=lease.teachingGuidance;
     const teacherSamples=new ClassroomConnectionSamples();
     let teacherProbeTimer:ReturnType<typeof setInterval>|undefined,teacherProbeTimeout:ReturnType<typeof setTimeout>|undefined;
     let teacherProbePending:{nonce:string;sentAt:number}|undefined;
@@ -650,6 +651,27 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(gate.quietMs<(options.gptOutputQuietMs??500)||now-gate.lastOutputAt>500)return 'previous_output';
       return null;
     }
+    function warmupGuidanceWithoutCount(text: string | undefined, remaining: number): unknown {
+      if (!text) return;
+      try {
+        const guidance = JSON.parse(text);
+        if (guidance?.warmup?.remaining !== remaining) return;
+        delete guidance.warmup.remaining;
+        return guidance;
+      } catch { return; }
+    }
+    function canReuseWarmupHold(update: NonNullable<Awaited<ReturnType<VoiceLease['heartbeat']>>>) {
+      const previous = topicWarmupRemaining, next = update.topicWarmupRemaining, input = latestLearnerInput;
+      if (!topicCameraPolicy || !gptOutputGate?.waitsForWarmupCommentary || !gptOutputGate.ackId || stepIndex !== 0 ||
+          !input?.warmup || input.itemId !== completedSpeech?.itemId || input.itemId !== update.lastWarmupItemId ||
+          input.contextKey !== currentKey() || input.activity !== learnerActivity ||
+          (previous !== 1 && previous !== 2) || next !== previous - 1 || latestSnapshot.status !== 'active') return false;
+      const {revision: before, elapsedSeconds: _elapsedBefore, remainingSeconds: _remainingBefore, ...current} = latestSnapshot;
+      const {revision: after, elapsedSeconds: _elapsedAfter, remainingSeconds: _remainingAfter, ...updated} = update.snapshot;
+      if (after !== before + 1 || !isDeepStrictEqual(current, updated)) return false;
+      const oldGuidance = warmupGuidanceWithoutCount(latestTeachingGuidance, previous);
+      return oldGuidance !== undefined && isDeepStrictEqual(oldGuidance, warmupGuidanceWithoutCount(update.teachingGuidance, next));
+    }
     function resumeGptOutput() {
       const gate = gptOutputGate;
       if (stopped || !gate) return;
@@ -692,9 +714,9 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       const completeTopicInput=latestLearnerInput?.contextKey===currentKey()&&latestLearnerInput.activity===learnerActivity;
       if(topicCameraPolicy&&!completeTopicInput&&!authoredCameraActivity())clearTopicCameraVoiceReference();
       const cue=topicReply&&stepIndex===0&&latestLearnerInput?.warmup&&topicWarmupRemaining===0
-        ? `The learner has finished the relaxed warm-up. This is your cue to speak. Briefly acknowledge their social reply, introduce the current lesson idea, and ask one easy question once. Skip greetings and grading. Stay on this activity and wait for their answer. Lesson idea: ${objective}`
+        ? `Current warmup.remaining=0. The learner has finished the relaxed warm-up. This is your cue to speak. Briefly acknowledge their social reply, introduce the current lesson idea, and ask one easy question once. Skip greetings and grading. Stay on this activity and wait for their answer. Lesson idea: ${objective}`
         : topicReply&&stepIndex===0&&(topicWarmupRemaining??0)>0
-        ? 'The learner has completed a warm-up reply. Acknowledge what they actually said warmly, then ask one short, gentle social follow-up. Stay in the warm-up; do not start the lesson task or grade. Stop and listen.'
+        ? `Current warmup.remaining=${topicWarmupRemaining}. The learner has completed a warm-up reply. Acknowledge what they actually said warmly, then ask one short, gentle social follow-up. Stay in the warm-up; do not start the lesson task or grade. Stop and listen.`
         : topicReply
         ? 'The learner has not heard your reply to the completed learner turn. Say a brief response aloud now, then stop and listen. Acknowledge their answer without another question or page instruction. If they need help, give one simple clue or example. The application controls transitions.'
         : topicCameraPolicy&&!completeTopicInput&&stepIndex===0&&(topicWarmupRemaining??0)>0
@@ -1039,7 +1061,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       }
       gptAdvanceTimer=setTimeout(pumpGptAdvance,100);gptAdvanceTimer.unref();
     }
-    const context = (snapshot: ClassroomSnapshot, instructions: string, cue: boolean,teachingGuidance?:string,drainedHandoff=false,immediate=false) => {
+    const context = (snapshot: ClassroomSnapshot, instructions: string, cue: boolean,teachingGuidance?:string,drainedHandoff=false,immediate=false,reuseWarmupHold=false) => {
       if (stopped || snapshot.revision < revision) return;
       const sameGptSession=!protocol&&!lease.labCompletedSpeech&&snapshot.status==='active'&&snapshot.connectionEpoch===latestSnapshot.connectionEpoch&&snapshot.course.id===latestSnapshot.course.id&&snapshot.course.version===latestSnapshot.course.version;
       if(gptAdvance){
@@ -1083,7 +1105,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if (taskChanged) { silence.reset();silenceProbe=null;flushTeacherText(); resetUtterance(); qwenOutputAllowed = false; if (protocol) {if(!drainedHandoff)clearPlayback();} else if(!drainedHandoff)gateGptOutput(); }
       else if(mediaInvalidated){silence.reset();silenceProbe=null;flushTeacherText();resetUtterance();qwenOutputAllowed=false;nativeReply=null;if(protocol){clearPlayback();cancelQwenResponse();}else gateGptOutput();}
       revision = snapshot.revision; stepIndex = snapshot.stepIndex; feedbackId = snapshot.feedback?.id;
-      latestSnapshot=snapshot;latency.contextChanged();latestInstructions=instructions;chalk.contextChanged();if(!chalkProofValid())invalidateChalkSpeech('context_changed');reviewStateChanged();
+      latestSnapshot=snapshot;latency.contextChanged();latestInstructions=instructions;latestTeachingGuidance=teachingGuidance;chalk.contextChanged();if(!chalkProofValid())invalidateChalkSpeech('context_changed');reviewStateChanged();
       if(taskChanged||visualScopeChanged)vision?.contextChanged();
       if(boardChanged)board?.contextChanged();
       instructions=cameraInstructions(instructions);
@@ -1096,7 +1118,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       toClient({ type: 'snapshot', classroom: snapshot });
       const step = snapshot.course.steps[snapshot.stepIndex];
       if (protocol) enqueueQwen({ type: 'context', instructions });
-      else {
+      // The existing hold still owns output quarantine. Its one spoken cue carries the persisted count.
+      else if (!reuseWarmupHold) {
         const contextText=gptClassroomContextText(snapshot,currentKey(),teachingGuidance);
         bindGptOutputAck(append('thinking',gptOutputGate?.waitsForWarmupCommentary?`${contextText}\n${warmupHoldCue}`:contextText));
       }
@@ -1991,6 +2014,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             try {
               const heartbeat = await timed(lease.heartbeat(), 5000);
               if (!heartbeat) { void stop('lease_lost'); return; }
+              const reuseWarmupHold=ready&&!explicitNavigation&&canReuseWarmupHold(heartbeat);
               if(heartbeat.thinkingSeconds!==undefined)thinkingSeconds=heartbeat.thinkingSeconds;
               if(heartbeat.topicWarmupRemaining!==undefined)topicWarmupRemaining=heartbeat.topicWarmupRemaining;
               if(explicitNavigation&&(heartbeat.snapshot.stepIndex!==stepIndex||heartbeat.snapshot.status!==latestSnapshot.status||heartbeat.snapshot.connectionEpoch!==latestSnapshot.connectionEpoch)){
@@ -1998,7 +2022,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
                 cancelGptAdvance();cancelHandoff();nativeReply=null;qwenOutputAllowed=false;idleInput=null;
                 if(protocol){clearPlayback();cancelQwenResponse();}else gateGptOutput();
               }
-              if (ready && heartbeat.snapshot.revision !== revision) context(heartbeat.snapshot, heartbeat.instructions, true,heartbeat.teachingGuidance,false,explicitNavigation);
+              if (ready && heartbeat.snapshot.revision !== revision) context(heartbeat.snapshot, heartbeat.instructions, true,heartbeat.teachingGuidance,false,explicitNavigation,reuseWarmupHold);
               latency.waiting();pumpQwenDeferredCue();if(ready&&heartbeat.chalk)armQwenChalk(heartbeat.chalk);
             } catch { void stop('lease_check_failed'); return; }
           }

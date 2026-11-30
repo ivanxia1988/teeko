@@ -15,10 +15,10 @@ type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:strin
 const cameraJpeg=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
-async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean;manualAck?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number;topicPresenceQuietMs?:number}){
+async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean;manualAck?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number;topicPresenceQuietMs?:number;warmupChange?:'marks'|'guidance'|'input'}){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
  const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined,upstreamSocket:WebSocket|undefined;
- let toolCalls=0,closed=0,warmupRemaining=idle?.topicWarmupRemaining;
+ let toolCalls=0,closed=0,warmupRemaining=idle?.topicWarmupRemaining,lastWarmupItemId:string|undefined;
  const {bundledTopicContent,loadTopicContent}=await import('../lib/server/topic-content');
  const whale=(await bundledTopicContent()).courses.find(c=>c.id==='whale-snot-drones')!;
  const baseCourse=packagedReading==='whale'?whale:packagedReading==='paper-glider'?(await loadTopicContent('courses/drafts')).courses.find(c=>c.id==='paper-glider')!
@@ -26,10 +26,11 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
   :packagedReading?{...ROBOT_READING_COURSE,topic:{category:'science' as const,difficulty:'starter' as const}}:ROBOT_READING_COURSE;
  const course=camera?.authored?{...baseCourse,steps:baseCourse.steps.map((step,index)=>index===0&&step.reading?{...step,reading:{...step.reading,usesLearnerCamera:true}}:step)}:baseCourse;
  let current=teacherSnapshot({id,course,stepIndex:0,...(typeof packagedReading==='string'?{preferences:{provider:'openai' as const,language:'english' as const,style:'gentle' as const,voice:'female' as const,soundEffects:false}}:{})});
- const reference=()=>({...(warmupRemaining===undefined?{}:{topicWarmupRemaining:warmupRemaining}),snapshot:current,instructions:`Synthetic task ${current.stepIndex}.`});
+ const reference=()=>({...(warmupRemaining===undefined?{}:{topicWarmupRemaining:warmupRemaining,lastWarmupItemId,
+  teachingGuidance:JSON.stringify({effectiveLevel:lastWarmupItemId&&idle?.warmupChange==='guidance'?'developing':'starter',warmup:{remaining:warmupRemaining,rule:'Keep the opening conversational.'}})}),snapshot:current,instructions:`Synthetic task ${current.stepIndex}.`});
  vendor.on('connection',socket=>{peer=socket;socket.on('message',raw=>{const event=JSON.parse(raw.toString()) as Wire;sent.push(event);if(event.type==='session.thinking.append'&&!camera?.manualAck)socket.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));if(event.type==='session.close')socket.send(JSON.stringify({type:'session.closed'}));});socket.send(JSON.stringify({type:'session.started',session:{id:'synthetic-gpt-flow'}}));});
  upHttp.listen(0,'127.0.0.1');await once(upHttp,'listening');const up=upHttp.address();assert(up&&typeof up!=='string');
- const lease:VoiceLease={id,epoch:1,provider:'openai',...reference(),...(camera?{observe:async()=>({visible:true,description:camera.description})}:{}),...(lab?{labCompletedSpeech:true as const}:{}),...(paceTopic?{continueTopicAfterSilence:async()=>{current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);}}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async (e,wait?: { beforeAssessment():Promise<boolean>; current():boolean })=>{if(e.role==='child'&&e.final){transcripts.push({text:e.text,contextKey:e.contextKey});if(warmupRemaining!==undefined&&warmupRemaining>0){warmupRemaining--;current={...current,revision:current.revision+1};return;}if(paceTopic)void (async()=>{if(wait&&(!await wait.beforeAssessment()||!wait.current()))return;current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);})();}},tool:async(_name,_args,callId,request)=>{
+ const lease:VoiceLease={id,epoch:1,provider:'openai',...reference(),...(camera?{observe:async()=>({visible:true,description:camera.description})}:{}),...(lab?{labCompletedSpeech:true as const}:{}),...(paceTopic?{continueTopicAfterSilence:async()=>{current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);}}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async (e,wait?: { beforeAssessment():Promise<boolean>; current():boolean })=>{if(e.role==='child'&&e.final){transcripts.push({text:e.text,contextKey:e.contextKey});if(warmupRemaining!==undefined&&warmupRemaining>0){warmupRemaining--;lastWarmupItemId=idle?.warmupChange==='input'?randomUUID():e.itemId;current={...current,revision:current.revision+1,...(idle?.warmupChange==='marks'?{teacherObjectIds:['wing']}: {})};return;}if(paceTopic)void (async()=>{if(wait&&(!await wait.beforeAssessment()||!wait.current()))return;current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);})();}},tool:async(_name,_args,callId,request)=>{
    toolCalls++;
    if(!toolAdvance)return{output:{status:'conversation'},snapshot:current};
    assert(request);assert(callId);const before=captureClassroomToolState(current);assert(before.ok);
@@ -579,14 +580,23 @@ test('camera errors preserve a safe failure reason in the socket journal',async(
 test('warm-up replies use persisted remaining turns before introducing the current lesson',async()=>{
  const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,undefined,undefined,{topicWarmupRemaining:2});
  const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ const thinking=()=>f.sent.filter(e=>e.type==='session.thinking.append');
+ const commentary=()=>f.sent.filter(e=>e.type==='session.commentary.append');
  try{
+  const startingThinking=thinking().length;
   f.input(1800,3);await f.flush();f.transcript('I am good today.');
   await waitFor(()=>f.transcripts.length===1);
   await waitFor(()=>f.sent.some(e=>e.content?.includes('one short, gentle social follow-up')));
+  assert.equal(thinking().length,startingThinking+1,'Only the input hold requires a context ACK for the first warm-up');
+  assert.match(commentary().at(-1)?.content??'',/warmup\.remaining=1\b/);
+  assert(f.down.some(e=>e.classroom?.revision===2),'The first persisted revision still reaches the browser');
   assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
   f.output(2000,100);await f.flush();f.input(1800,3);await f.flush();f.transcript('I played with a friend.');
   await waitFor(()=>f.transcripts.length===2);
   await waitFor(()=>f.sent.some(e=>e.content?.includes('finished the relaxed warm-up')));
+  assert.equal(thinking().length,startingThinking+2,'Only the input hold requires a context ACK for the final warm-up');
+  assert.match(commentary().at(-1)?.content??'',/warmup\.remaining=0\b/);
+  assert(f.down.some(e=>e.classroom?.revision===3),'The final persisted revision still reaches the browser');
   assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
  }finally{clearInterval(mic);clearInterval(output);await f.close();}
 });
@@ -601,23 +611,19 @@ test('the final warm-up reply holds an early native question and forwards one ap
   const originalThinking=thinking().length;
   f.input(1800,3);await waitFor(()=>thinking().length>originalThinking);
   const hold=thinking().at(-1)!;
-  f.ackThinking(hold);
   f.transcript("Mm-hm. I don't know.");
   await waitFor(()=>f.transcripts.length===1);
-  f.output(0,500);
-  await waitFor(()=>f.down.some(e=>e.type==='snapshot'&&e.classroom?.revision===2));
-  await f.flush();
-  const refreshed=thinking().slice(originalThinking+1);
-  assert(refreshed.length>0);
   f.teacherTranscript(" Hmm, that's okay. The glider has two wings.",900);f.output(2400,200);
-  f.ackThinking(refreshed.at(-1)!);
   f.output(0,400);f.teacherTranscript(' Do you like paper gliders?');f.output(0,100);
+  f.ackThinking(hold);
   await f.flush();
   assert.equal(commentary().length,1,'A late generated question must renew the observation of provider silence');
   f.output(2400,200);f.output(0,500);
+  await waitFor(()=>f.down.some(e=>e.type==='snapshot'&&e.classroom?.revision===2));
+  await f.flush();
+  assert.equal(thinking().length,originalThinking+1,'The warm-up-only revision must reuse the acknowledged hold');
   await waitFor(()=>commentary().length===2);
   assert.match(hold.content??'',/wait for the next application commentary/i);
-  assert.match(refreshed.map(e=>e.content).join(''),/wait for the next application commentary/i);
   assert.match(commentary().at(-1)?.content??'',/finished the relaxed warm-up/);
   f.teacherTranscript(' Do you like paper gliders?');f.output(2200,200);f.output(0,500);
   await waitFor(()=>sentAudio(2200));
@@ -632,6 +638,26 @@ test('the final warm-up reply holds an early native question and forwards one ap
   assert.equal(teacher[1].details?.state,undefined);
   assert.equal(commentary().length,2);
  }finally{clearInterval(mic);await f.close();}
+});
+
+for(const warmupChange of ['marks','guidance','input'] as const)test(`warm-up refresh requires new context acknowledgement when ${warmupChange} changes`,async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,undefined,{description:'',manualAck:true},{topicWarmupRemaining:1,warmupChange});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ const thinking=()=>f.sent.filter(e=>e.type==='session.thinking.append');
+ const commentary=()=>f.sent.filter(e=>e.type==='session.commentary.append');
+ try{
+  const start=thinking().length;
+  f.input(1800,3);await waitFor(()=>thinking().length>start);
+  const hold=thinking().at(-1)!;
+  f.ackThinking(hold);f.transcript('I had a good day.');
+  await waitFor(()=>f.down.some(e=>e.classroom?.revision===2));await f.flush();
+  const refreshed=thinking().slice(start+1);
+  assert(refreshed.length>0,'A change other than this input’s warm-up counter needs fresh provider context');
+  f.ackThinking(hold);await f.flush();
+  assert.equal(commentary().length,1,'The old ACK must not resume playback after another context change');
+  f.ackThinking(refreshed.at(-1)!);
+  await waitFor(()=>commentary().length===2);
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
 });
 
 test('fragmented quiet teacher echo is rejected at the complete-turn boundary',async()=>{

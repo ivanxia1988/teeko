@@ -263,7 +263,7 @@ export class ClassroomService {
     });
   }
   async get(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);await this.settle(db,row);await this.save(db,row);return this.snapshot(db,row);});}
-  async teacherRuntime(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);return{config:row.teacher_config??null,state:readTeachingState(row.teaching_state,row.profile.level)};});}
+  async teacherRuntime(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);return{revision:row.revision,config:row.teacher_config??null,state:readTeachingState(row.teaching_state,row.profile.level)};});}
   async readChalkCandidate(accountId:string,id:string,epoch:number,token:string,expected:ClassroomSnapshot,signal:AbortSignal):Promise<ClassroomChalkCandidate|null>{
     const provided=captureClassroomToolState(expected);if(signal.aborted||expected.id!==id||expected.connectionEpoch!==epoch||!provided.ok||provided.snapshot.status!=='active')return null;
     let db:PoolClient|undefined,released=false,transaction=false;
