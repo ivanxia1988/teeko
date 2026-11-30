@@ -10,7 +10,7 @@ import {ClassroomLatencyServer} from './classroom-latency';
 import {ClassroomHandoff,type ClassroomHandoffInput,type ClassroomHandoffScope} from './classroom-handoff';
 import {QwenProviderRequestTracker} from './classroom-provider-errors';
 import {canVerifyQwenRequestFailure} from './classroom-request-recovery';
-import {classroomControl,readingNavigation,topicTeacherInvitesAnswer} from './classroom-teaching';
+import {classroomControl,readingNavigation,topicTeacherInvitation} from './classroom-teaching';
 import {CLASSROOM_POINT_RECALL_MS,recallClassroomPoint,requestedClassroomPointRecall,resolveClassroomPointIntent,type ClassroomPointRequest,type ConfirmedClassroomPoint} from '../classroom-point';
 import type {ClassroomPointStage,ClassroomPointReason} from '../classroom-point-diagnostics';
 import {createGrokProtocol,grokEndpoint} from '../voice-providers/grok';
@@ -272,8 +272,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let thinkingSeconds=lease.thinkingSeconds??8;
     let silenceProbe:{id:string;playbackId:number;activity:number;scope:string;at:number}|null=null;
     let topicTeacherText='',topicHintSent=false;
+    let topicInvitation:string|null=null;
     let topicTurn:{gate:TopicReadingTurn;confirm(audioId:number):void;cancel():void}|null=null;
     function pacedTopic(){return !!lease.continueTopicAfterSilence&&!lease.labCompletedSpeech&&lease.provider==='openai'&&isReadingStep(latestSnapshot.course.steps[stepIndex]);}
+    function clearTopicTeacherTurn(){topicTeacherText='';topicInvitation=null;}
     function cancelTopicTurn(){topicTurn?.cancel();topicTurn=null;}
     function beginTopicTurn():TopicReadingTurn{
       cancelTopicTurn();
@@ -586,7 +588,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(pcmHasVoice(Buffer.from(audio,'base64'))){if(!protocol)clearGptSpeechWait();playbackId++;audibleOutputs++;playbackConfirmedAt=-Infinity;silenceLastAudioAt=Date.now();silenceProbe=null;silence.teacherAudio(playbackId);}
       const observed=diagnosticSendAudio(audio),audible=pcmHasVoice(Buffer.from(audio,'base64'));const latencyMeasurementId=latency.sent(observed.span,audible);if(!latencyMeasurementId)latency.unknownAudio(audible);const sent=toClient({ type: 'audio', audio, sampleRate: 24000,playbackId,diagnosticSpanId:observed.span?.spanId??null,latencyMeasurementId,...(topicSpeechMark?{topicStreamId,topicStartSample:topicSentSamples}:{}) });topicSentSamples+=Buffer.byteLength(audio,'base64')/2;if(sent)audioDiagnostics.sent(Buffer.from(audio,'base64'));if(sent)for(const {span,bytes} of observed.touched.values()){diagnostic.audioSent(span,observed.queueMs);diagnostic.audioDrained(span,bytes);}const pointId=observed.span?pointSpans.get(observed.span.spanId):undefined;if(sent&&audible&&pointId)pointTrace(pointId,'audio_sent',undefined,observed.span);pumpVisual();queueQwenChalk();pumpQwenDeferredCue();pumpQwenChalkReference();pumpHandoff();return sent;
     }, onTiming:value=>audioDiagnostics.pacing(value), error: () => { fail('output_audio_failed'); } }, options.audioClock,lease.pageEntryCue?70_000:undefined);
-    const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;topicTeacherText='';diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();resetTopicMarker(latestSnapshot);playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
+    const clearPlayback = () => { clearGuideReply();silence.interrupt();silenceProbe=null;clearTopicTeacherTurn();diagnosticClearAudio();invalidateChalkSpeech();outputPacer.clear();resetTopicMarker(latestSnapshot);playbackId++;audioDiagnostics.reset(playbackId-1);playbackConfirmedAt=-Infinity;toClient({ type: 'interrupt',playbackId }); };
     function clearGptOutputGate() {
       if (!gptOutputGate) return;
       tracePlaybackHoldChange(null);
@@ -1002,7 +1004,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       }
       if(taskChanged){const sameCourse=snapshot.connectionEpoch===latestSnapshot.connectionEpoch&&snapshot.course.id===latestSnapshot.course.id&&snapshot.course.version===latestSnapshot.course.version;if(toolsPending===1&&sameCourse&&snapshot.status==='active')latency.suspend(latencyScope(snapshot)??undefined);else latency.cancelAll('context_changed');}
       if((taskChanged||mediaInvalidated)&&lease.labGuide)interruptGuide();
-      if(taskChanged||mediaInvalidated){cancelTopicTurn();topicTeacherText='';topicHintSent=false;}
+      if(taskChanged||mediaInvalidated){cancelTopicTurn();clearTopicTeacherTurn();topicHintSent=false;}
       if (taskChanged) { silence.reset();silenceProbe=null;flushTeacherText(); resetUtterance(); qwenOutputAllowed = false; if (protocol) {if(!drainedHandoff)clearPlayback();} else if(!drainedHandoff)gateGptOutput(); }
       else if(mediaInvalidated){silence.reset();silenceProbe=null;flushTeacherText();resetUtterance();qwenOutputAllowed=false;nativeReply=null;if(protocol){clearPlayback();cancelQwenResponse();}else gateGptOutput();}
       revision = snapshot.revision; stepIndex = snapshot.stepIndex; feedbackId = snapshot.feedback?.id;
@@ -1284,7 +1286,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(role==='child'&&contextKey===currentKey()){
         if(source==='typed')silence.speechStarted();silence.learnerFinal(text);silenceActivity++;silenceProbe=null;
         if(pacedTopic()){
-          topicHintSent=false;topicTeacherText='';
+          topicHintSent=false;clearTopicTeacherTurn();
           if(!classroomControl(text)&&!readingNavigation(text)&&!requestedClassroomReview(text))readingTurn=beginTopicTurn();
         }
         diagnostic.bind('sequence',String(inputSequence+1),inputDiagnostic!);qwenFailedInput=false;if(qwenSpeechInput)qwenSpeechInput.completed=true;invalidateChalkSpeech('learner_final');
@@ -1812,7 +1814,12 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           record(event.type === 'session.input_transcript.delta' ? 'child' : 'teacher', event.delta, false);
           if (event.type === 'session.output_transcript.delta') {
             generatedTeacherText(event.delta);
-            if(pacedTopic()&&!gptOutputGate)topicTeacherText=(topicTeacherText+event.delta).slice(-1000);
+            if(pacedTopic()&&!gptOutputGate){
+              const text=topicTeacherText+event.delta;
+              const invitation=topicTeacherInvitation(text);
+              if(invitation)topicInvitation=invitation.slice(0,120);
+              topicTeacherText=text.slice(-1000);
+            }
             const endMs=typeof event.end_ms==='number'&&Number.isSafeInteger(event.end_ms)&&event.end_ms>=0?event.end_ms:undefined;
             if(!gptOutputGate)topicSpeechMark?.textDelta(event.delta,endMs);
             if(endMs!==undefined)topicProviderTranscriptEnd=Math.max(topicProviderTranscriptEnd,endMs);
@@ -2025,8 +2032,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           void refreshConnection().then(()=>{
             if(!silenceReady()||pending.activity!==silenceActivity||pending.playbackId!==playbackId||pending.scope!==diagnosticScope().scope||Date.now()-pending.at>1500){silence.drawing();return;}
             const topic=pacedTopic();
-            const question=topic&&topicTeacherInvitesAnswer(topicTeacherText);
-            if(topic&&!topicHintSent&&!question){topicTurn?.confirm(playbackId);silence.interrupt();return;}
+            if(topic&&!topicHintSent&&!topicInvitation&&topicTeacherText.trim()){topicTurn?.confirm(playbackId);silence.interrupt();return;}
             if(!silence.confirmPlayback(playbackId,performance.now(),options.silencePromptMs??(topic?8000:thinkingSeconds*1000)))return;
             if(topic&&topicHintSent){
               const isCurrent=()=>!stopped&&!silenceMuted&&silenceActivity===pending.activity&&playbackId===pending.playbackId&&diagnosticScope().scope===pending.scope;
@@ -2035,9 +2041,11 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             }
             journal({eventKey:`silence:${randomUUID()}`,kind:'interaction',actor:'application',status:'requested',name:'silence_prompt',details:{contextKey:currentKey(),state:'waiting_for_learner'}});
             if(topic){
-              topicHintSent=true;topicTeacherText='';silence.reset();
-              const hint=latestSnapshot.course.steps[stepIndex]?.hint;
-              speak(`Give one short, low-pressure hint now. Offer a word or two choices, then stop so the learner can answer. ${hint?`Current hint material: ${JSON.stringify(hint.slice(0,120))}.`:''}`);
+              const reference=topicInvitation
+                ? `Help with this unanswered invitation: ${JSON.stringify(topicInvitation)}.`
+                : `Current lesson hint: ${JSON.stringify(latestSnapshot.course.steps[stepIndex]?.hint.slice(0,120)??'')}.`;
+              topicHintSent=true;clearTopicTeacherTurn();silence.reset();
+              speak(`Give one short, low-pressure hint. Offer a word or two choices, then listen. ${reference}`);
             }else speak(CLASSROOM_SILENCE_CUE);
           });return;
         }

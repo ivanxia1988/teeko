@@ -141,7 +141,7 @@ test('packaged GPT reading navigation persists the spoken control without a comp
  } finally {await f.close();}
 });
 
-test('a new teacher question keeps the topic activity until the learner finishes the follow-up',async()=>{
+test('a polite closing sentence cannot dismiss an unanswered topic question',async()=>{
  const f=await fixture(false,undefined,false,'whale',undefined,8000,true);
  const mic=setInterval(()=>f.input(0),100);
  const providerSilence=setInterval(()=>f.output(0,100),100);
@@ -153,9 +153,12 @@ test('a new teacher question keeps the topic activity until the learner finishes
   await waitFor(()=>f.transcripts.length===1);
   await f.flush();assert.equal(next(),false,'The committed step must still be current before the teacher response');
   f.output(0,500);await f.flush();
-  f.teacherTranscript('Interesting idea. Tell me one more thing you think it could do.');
+  f.teacherTranscript('Okay, yeah. Nice example. What did the drone');
+  f.teacherTranscript(' do in the video?');
+  f.teacherTranscript(' Thanks for sharing! That was clear.');
   f.output(2100,200);f.output(0,600);
   await waitFor(()=>acknowledged.size>0);
+  await f.flush();
   assert.equal(next(),false,'Teacher playback alone cannot close a new question');
   f.input(1800,3);await f.flush();f.transcript('It can take');await new Promise(resolve=>setTimeout(resolve,600));
   assert.equal(f.transcripts.length,1,'Partial speech cannot advance');
@@ -182,6 +185,7 @@ test('topic silence follows two confirmed playback windows and offers help only 
   assert.equal(f.journal.filter(event=>event.name==='silence_prompt').length,0);
   receipts=setInterval(replyToProbes,15);
   await waitFor(()=>f.journal.some(event=>event.name==='silence_prompt'));
+  await waitFor(()=>f.sent.some(event=>event.type==='session.commentary.append'&&event.content?.includes('unanswered invitation: "Have you seen one?"')));
   assert.equal(f.down.some(event=>event.classroom?.stepIndex===1),false);
   f.teacherTranscript('You might say yes or no.');f.output(1700,200);
   await waitFor(()=>f.down.some(event=>event.classroom?.stepIndex===1));

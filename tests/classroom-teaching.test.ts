@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classroomControl, spokenReadingPageTurn, spokenTaskAttempt } from '../lib/server/classroom-teaching.ts';
+import { classroomControl, spokenReadingPageTurn, spokenTaskAttempt, topicTeacherInvitation } from '../lib/server/classroom-teaching.ts';
 import { PICNIC_COURSE, PICNIC_COURSE_V1 } from '../lib/server/course-catalog.ts';
 import { classroomInstructions } from '../lib/server/classroom-runtime.ts';
 import type { ClassroomSnapshot } from '../lib/classroom-contract.ts';
@@ -9,6 +9,19 @@ import * as teaching from '../lib/server/classroom-teaching';
 
 const words=['apple','banana','strawberry'];
 const naming=PICNIC_COURSE_V1.steps[1];
+test('topic questions and short invitations survive a later acknowledgment',()=>{
+ for(const text of [
+  'Nice example. What did the drone do? Thanks for sharing!',
+  'Okay. Tell me one more thing. That was clear.',
+  'Now try saying a sample. Nice job!',
+  'Would you like to read it with me. I can help.',
+  '你看到了什么？谢谢你。',
+  '跟我读 a sample。慢慢来。',
+ ])assert.ok(topicTeacherInvitation(text),text);
+ for(const text of ['', 'Thanks for sharing! That was clear.', 'I know what you mean. That is a good guess.']){
+  assert.equal(topicTeacherInvitation(text),null,text);
+ }
+});
 test('only a complete explicit current-activity request skips or pauses',()=>{
  for(const text of ['skip','Please skip this.','Can we skip this?','换一题','不想重复了'])assert.equal(classroomControl(text),'skip',text);
  for(const text of ['Please stop.','pause','暂停'])assert.equal(classroomControl(text),'pause',text);
