@@ -309,12 +309,90 @@ test('fixed 100ms adult PCM packets compare 15/180ms lead with identical bounded
   assert(baseline.maxPlaybackGapMs>=120);assert.equal(buffered.maxPlaybackGapMs,0);assert.equal(buffered.bufferZeroAtArrival,0);assert.equal(buffered.firstScheduledMs-baseline.firstScheduledMs,165);
 });
 
+test('50ms lesson PCM plays contiguously through bounded arrival jitter', () => {
+  const frame = tone(.05);
+  for (const nextArrivalMs of [300, 383, 50]) {
+    const h = audioHarness();
+    for (let i = 0; i < 12; i++) {
+      h.context.currentTime = (i === 0 ? 0 : Math.max(i * 50, nextArrivalMs)) / 1000;
+      h.tick();
+      h.audio.playChunk(frame, 24000, 'lesson', undefined, { id: 'lesson', startSample: i * 1200 });
+    }
+    const starts = h.sources.map(source => Math.round(source.startedAt! * 1000));
+    assert.deepEqual(starts.map(start => start - starts[0]), Array.from({ length: 12 }, (_, i) => i * 50), `${nextArrivalMs}ms second arrival`);
+    assert.equal(starts[0], 400);
+    h.audio.close();
+    assert.equal(h.audioDiagnostics[0].playbackGapCount, 0);
+  }
+});
+
+test('a drained contiguous lesson timeline resumes promptly and records the remaining gap', () => {
+  const h = audioHarness();
+  const frame = tone(.05);
+  h.audio.playChunk(frame, 24000, 'lesson', undefined, { id: 'lesson', startSample: 0 });
+  h.context.currentTime = .7;
+  h.tick();
+  h.audio.playChunk(frame, 24000, 'lesson', undefined, { id: 'lesson', startSample: 1200 });
+  assert.equal(h.sources[1].startedAt, .715);
+  h.audio.close();
+  assert.equal(h.audioDiagnostics[0].playbackGapCount, 1);
+  assert.equal(h.audioDiagnostics[0].maxPlaybackGapMs, 265);
+});
+
+test('lesson timeline recovery requires continuous samples on the same running clock', () => {
+  const frame = tone(.05);
+  for (const boundary of ['cancelled', 'suspended', 'different stream', 'missing sample', 'different rate'] as const) {
+    const h = audioHarness();
+    h.audio.playChunk(frame, 24000, undefined, undefined, { id: 'lesson', startSample: 0 });
+    h.context.currentTime = .7;
+    h.tick();
+    if (boundary === 'cancelled') h.audio.cancelPlayback();
+    if (boundary === 'suspended') {
+      h.context.state = 'suspended'; h.context.onstatechange?.();
+      h.context.state = 'running'; h.context.onstatechange?.();
+    }
+    h.audio.playChunk(frame, boundary === 'different rate' ? 16000 : 24000, undefined, undefined, {
+      id: boundary === 'different stream' ? 'other' : 'lesson', startSample: boundary === 'missing sample' ? 1201 : 1200,
+    });
+    assert.equal(Math.round(h.sources[1].startedAt! * 1000), 1100, boundary);
+    h.audio.close();
+  }
+});
+
+test('invalid lesson timeline metadata uses ordinary playback and cannot anchor recovery', () => {
+  const h = audioHarness();
+  const frame = tone(.05);
+  const invalid = { id: 'lesson', startSample: Number.MAX_SAFE_INTEGER };
+  h.audio.playChunk(frame, 24000, undefined, undefined, invalid);
+  assert.equal(h.sources[0].startedAt, .015);
+  h.context.currentTime = .1;
+  h.audio.playChunk(frame, 24000, undefined, undefined, { id: 'lesson', startSample: 0 });
+  h.audio.playChunk(frame, 24000, undefined, undefined, invalid);
+  h.context.currentTime = .7;
+  h.tick();
+  h.audio.playChunk(frame, 24000, undefined, undefined, { id: 'lesson', startSample: 1200 });
+  assert.equal(Math.round(h.sources[3].startedAt! * 1000), 1100);
+  h.audio.close();
+});
+
+test('an explicit playback lead keeps its original restart behavior on lesson timelines', () => {
+  const h = audioHarness({ playbackLeadMs: 180 });
+  const frame = tone(.05);
+  h.audio.playChunk(frame, 24000, undefined, undefined, { id: 'lesson', startSample: 0 });
+  assert.equal(h.sources[0].startedAt, .18);
+  h.context.currentTime = .7;
+  h.tick();
+  h.audio.playChunk(frame, 24000, undefined, undefined, { id: 'lesson', startSample: 1200 });
+  assert.equal(Math.round(h.sources[1].startedAt! * 1000), 880);
+  h.audio.close();
+});
+
 test('sample cues wait for actual phrase playback and cancel on barge-in, suspension, or late arrival',()=>{
  const h=audioHarness();let marks=0;
  h.audio.atPlaybackSample({timelineId:'phrase',sample:2400,onPlayed:()=>marks++});
  h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'phrase',startSample:0});
- assert.equal(h.sources[0].startedAt,.18);h.context.currentTime=.27;h.tick();assert.equal(marks,0);
- h.context.currentTime=.281;h.tick();assert.equal(marks,1);
+ assert.equal(h.sources[0].startedAt,.4);h.context.currentTime=.49;h.tick();assert.equal(marks,0);
+ h.context.currentTime=.501;h.tick();assert.equal(marks,1);
  h.audio.atPlaybackSample({timelineId:'phrase',sample:2400,onPlayed:()=>marks++});h.tick();assert.equal(marks,1,'late cue must be omitted');
  h.audio.atPlaybackSample({timelineId:'next',sample:2400,onPlayed:()=>marks++});h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'next',startSample:0});h.audio.cancelPlayback();h.context.currentTime=2;h.tick();assert.equal(marks,1);
  h.audio.atPlaybackSample({timelineId:'suspend',sample:2400,onPlayed:()=>marks++});h.audio.playChunk(tone(.1),24000,undefined,undefined,{id:'suspend',startSample:0});h.context.state='suspended';h.context.onstatechange?.();h.context.currentTime=3;h.tick();assert.equal(marks,1);h.context.state='running';h.tick();assert.equal(marks,1);h.audio.close();

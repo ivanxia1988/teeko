@@ -32,6 +32,8 @@ export type PcmAudioDependencies = {
 export const MAX_PCM_MESSAGE_BYTES = 192_000;
 export const MAX_PLAYBACK_QUEUE_SECONDS = 2;
 const MAX_PLAYBACK_SOURCES = 256;
+const PLAYBACK_SCHEDULE_LEAD_MS = 15;
+const LESSON_START_LEAD_MS = 400;
 const MAX_CAPTURE_BACKLOG_SECONDS = .5;
 const validRate = (value: number) => Number.isInteger(value) && value >= 8000 && value <= 48000;
 
@@ -75,6 +77,7 @@ export class PcmVoiceAudio {
   private lastCaptureAt = -Infinity;
   private playback = new Map<AudioBufferSourceNode, Playback>();
   private nextAt = 0;
+  private scheduledTimelineEnd: { id: string; sample: number; rate: number } | null = null;
   private playbackCues:PcmPlaybackCue[]=[];
   private playedTimelines=new Map<string,{sample:number}>();
   private metricTags=new Set<string>();
@@ -99,7 +102,11 @@ export class PcmVoiceAudio {
     // Construct synchronously from the connect gesture so autoplay policy can
     // authorize audio. A later getUserMedia/addModule continuation is too late.
     this.context = this.dependencies.context();
-    this.context.onstatechange=()=>{if(this.context.state!=='running')this.playbackCues=[];this.observeAudioClock();this.audioContinuity=null;this.reportAudiblePlayback();};
+    this.context.onstatechange=()=>{
+      if(this.context.state!=='running')this.playbackCues=[];
+      this.scheduledTimelineEnd = null;
+      this.observeAudioClock();this.audioContinuity=null;this.reportAudiblePlayback();
+    };
     void this.context.resume().catch(() => {});
   }
   private ensureTimer() {
@@ -148,8 +155,16 @@ export class PcmVoiceAudio {
     try {
       if (!validRate(sampleRate)) throw new Error('Invalid audio sample rate.');
       const samples = decodePcm16(base64), now = this.context.currentTime;
-      const lead = Math.min(250, Math.max(15, this.options.playbackLeadMs ?? (timeline ? 180 : 15))) / 1000;
-      const start = Math.max(now + .015, this.nextAt > now ? this.nextAt : now + lead), end = start + samples.length / sampleRate;
+      const validTimeline = timeline && typeof timeline.id === 'string' && timeline.id.length > 0 && timeline.id.length <= 128 &&
+        Number.isSafeInteger(timeline.startSample) && timeline.startSample >= 0 &&
+        timeline.startSample <= Number.MAX_SAFE_INTEGER - samples.length ? timeline : undefined;
+      const previous = this.context.state === 'running' ? this.scheduledTimelineEnd : null;
+      const continuesTimeline = validTimeline && previous && previous.id === validTimeline.id && previous.sample === validTimeline.startSample && previous.rate === sampleRate;
+      // A drained queue can resume continuous lesson audio without repeating its initial buffer delay.
+      let leadMs = validTimeline && !continuesTimeline ? LESSON_START_LEAD_MS : PLAYBACK_SCHEDULE_LEAD_MS;
+      if (this.options.playbackLeadMs !== undefined) leadMs = Math.min(250, Math.max(PLAYBACK_SCHEDULE_LEAD_MS, this.options.playbackLeadMs));
+      const start = Math.max(now + PLAYBACK_SCHEDULE_LEAD_MS / 1000, this.nextAt > now ? this.nextAt : now + leadMs / 1000);
+      const end = start + samples.length / sampleRate;
       if (end - now > MAX_PLAYBACK_QUEUE_SECONDS || this.playback.size >= MAX_PLAYBACK_SOURCES) {
         this.issue('老师声音积压超过安全播放范围，已停止本次音频，请重新连接或切换网络。', 'audio_playback_backlog'); return;
       }
@@ -157,7 +172,7 @@ export class PcmVoiceAudio {
       const source = this.context.createBufferSource(); source.buffer = buffer; source.connect(this.context.destination);
       // A brief future sound must not disappear in a mostly silent chunk's average.
       const firstVoice=samples.findIndex(sample=>Math.abs(sample)>=.015);
-      const entry: Playback = { source, samples, rate: sampleRate, start, end,audible:firstVoice>=0,firstAudibleAt:firstVoice<0?null:start+firstVoice/sampleRate,receivedAtMs:this.dependencies.now(),receivedAudioAt:now,...(latencyId?{latencyId}:{}),...(tag?{tag}: {}),...(timeline?{timeline}: {}) };
+      const entry: Playback = { source, samples, rate: sampleRate, start, end,audible:firstVoice>=0,firstAudibleAt:firstVoice<0?null:start+firstVoice/sampleRate,receivedAtMs:this.dependencies.now(),receivedAudioAt:now,...(latencyId?{latencyId}:{}),...(tag?{tag}: {}),...(validTimeline?{timeline:validTimeline}: {}) };
       this.playback.set(source, entry); this.nextAt = end;
       source.onended = () => {
         this.reportPlaybackCues();this.reportAudiblePlayback();this.playback.delete(source);try{source.disconnect();}catch{}
@@ -166,6 +181,7 @@ export class PcmVoiceAudio {
         this.reportPlayback(audibleEnded);
       };
       source.start(start);
+      this.scheduledTimelineEnd = validTimeline && this.context.state === 'running' ? { id: validTimeline.id, sample: validTimeline.startSample + samples.length, rate: sampleRate } : null;
       this.observeAudioChunk(entry);
       this.options.onQueue?.(Math.max(0, end - now) * 1000); this.ensureTimer();
       this.reportPlayback();
@@ -303,6 +319,7 @@ export class PcmVoiceAudio {
     this.flushAudioDiagnostics();
     for (const { source } of this.playback.values()) { source.onended = null; try { source.stop(); } catch {} try { source.disconnect(); } catch {} }
     this.playback.clear();this.playbackCues=[];this.playedTimelines.clear();this.heardMeasurements.clear(); this.nextAt = this.context.currentTime;
+    this.scheduledTimelineEnd = null;
     this.options.onLevel('teacher', 0); this.options.onQueue?.(0);
     this.reportPlayback();
   }
