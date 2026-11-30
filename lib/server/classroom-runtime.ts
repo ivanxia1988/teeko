@@ -107,13 +107,16 @@ export async function openClassroomVoice(request:Request,id:string):Promise<Voic
     remainingMs:lease.snapshot.remainingSeconds*1000,snapshot:lease.snapshot,
     started:async sessionId=>{await service.providerStarted(user.id,id,lease.epoch,lease.ownerToken,sessionId);},
     heartbeat:async()=>{if(!await active())return null;const snapshot=await service.heartbeat(user.id,id,lease.epoch,lease.ownerToken);if(!snapshot)return null;const current=await service.teacherRuntime(user.id,id);const chalk=lease.snapshot.preferences.provider==='qwen'?chalkReader.peek(snapshot):null;return{thinkingSeconds:(current.config?.policy??DEFAULT_TEACHER_POLICY).levels[current.state.level].thinkingSeconds,snapshot,instructions:classroomInstructions(snapshot,current.config,current.state),teachingGuidance:buildTeacherGuidance(snapshot,current.config,current.state),...(chalk?{chalk}:{})};},
-    transcript:async event=>{
+    ...(snapshot.course.topic&&snapshot.preferences.provider==='openai'?{continueTopicAfterSilence:async(stepIndex:number,current:()=>boolean)=>{
+      if(await active()&&current()&&await service.continueTopicAfterSilence(user.id,id,lease.epoch,lease.ownerToken,stepIndex,current))await refreshClassroom(id);
+    }}:{}),
+    transcript:async (event,topicTurn)=>{
       if(!await active())return;
       // Persist complete evidence before releasing the socket's transcript chain;
       // semantic work must not prevent a newer utterance from invalidating it.
       await service.transcript(user.id,id,lease.epoch,lease.ownerToken,event);
       if(event.role==='child'&&event.final){
-        const apply=()=>service.receiveTranscript(user.id,id,lease.epoch,lease.ownerToken,event,active).then(applied=>refreshClassroom(id,applied==='navigation'?'explicit_navigation':undefined));
+        const apply=()=>service.receiveTranscript(user.id,id,lease.epoch,lease.ownerToken,event,active,topicTurn).then(applied=>refreshClassroom(id,applied==='navigation'?'explicit_navigation':undefined));
         if(classroomControl(event.text)||snapshot.course.topic&&snapshot.preferences.provider==='openai'&&readingNavigation(event.text))await apply();
         else if(snapshot.preferences.provider==='openai'||event.source==='typed')void apply().catch(()=>service.journal(user.id,id,lease.epoch,lease.ownerToken,{eventKey:`apply-failed:${randomUUID()}`,kind:'interaction',actor:'application',status:'failed',name:'interaction_apply',correlationId:event.itemId,details:{errorCode:'UNAVAILABLE'}}).catch(()=>{}));
       }

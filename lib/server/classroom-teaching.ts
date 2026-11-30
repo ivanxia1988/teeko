@@ -19,6 +19,15 @@ export function readingNavigation(text:string):'next'|'skip'|null{
 export function spokenReadingPageTurn(text:string):boolean{
  return readingNavigation(text)==='next'&&/\bpage\b|下一页/.test(normalizeClassroomSpeech(text));
 }
+
+/** GPT Live supplies transcript fragments; inspect the ending of the audible turn. */
+export function topicTeacherInvitesAnswer(text:string):boolean{
+ const sentences=text.trim().match(/[^.!?。！？]+[.!?。！？]*/gu);
+ if(!sentences?.length)return true;
+ const last=sentences.at(-1)!.trim();
+ const invitation=/^(?:(?:now|okay|so)[, ]+)?(?:tell me|what do you think|go ahead|your turn|have a go|try (?:it|saying|reading|repeating)|(?:can|could|would) you\b|say (?:it|this|that|the|with me|after me)\b|repeat (?:it|this|that|after me)\b|请(?:你)?(?:说|读|跟|试)|(?:轮到你|跟我读|试着说|你来|告诉我))/iu;
+ return /[?？]$/.test(last)||invitation.test(last)||!!sentences.at(-2)&&invitation.test(sentences.at(-2)!.trim())&&last.split(/\s+/u).length<=6;
+}
 const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const plural=(word:string)=>word.endsWith('y')?`${escape(word.slice(0,-1))}(?:y|ies)`:`${escape(word)}s?`;
 

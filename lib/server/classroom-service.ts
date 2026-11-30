@@ -47,7 +47,8 @@ type Options={now?:()=>Date;maxSeconds?:number;dailySeconds?:number;assess?:Teac
 type Assessed={itemId:string;contextKey:string;createdAt:Date;result:TeacherAssessmentResult};
 type AssessmentFlight={itemId:string;contextKey:string;controller:AbortController;promise:Promise<Assessed|null>;expires:ReturnType<typeof setTimeout>};
 type ToolOutput=ClassroomToolOutput;
-type ToolAudit={actor:'teacher'|'application';callId?:string;request?:ClassroomToolRequest};
+type ToolAudit={actor:'teacher'|'application';callId?:string;request?:ClassroomToolRequest;currentReadingTurn?:()=>boolean};
+type TopicReadingTurn={beforeAssessment():Promise<boolean>;current():boolean};
 function boundExecutionRequest(snapshot:Parameters<typeof captureClassroomToolState>[0],name:string,args:unknown,audit:ToolAudit):ClassroomToolRequest|null{
  const captured=captureClassroomToolState(snapshot),scoped=captured.ok?validateClassroomToolRequest(captured.snapshot,audit.request):null;
  const application=name==='delegate'||name==='chalk_write'&&!!args&&typeof args==='object'&&'evidenceItemId' in args;
@@ -483,7 +484,7 @@ export class ClassroomService {
     });
   }
   /** Vendor tool adherence is optional; only completed, task-bound evidence can progress. */
-  async receiveTranscript(accountId:string,id:string,epoch:number,token:string,event:Transcript,authorize?:()=>Promise<boolean>){
+  async receiveTranscript(accountId:string,id:string,epoch:number,token:string,event:Transcript,authorize?:()=>Promise<boolean>,topicTurn?:TopicReadingTurn){
     const itemId=event.itemId??randomUUID();
     await this.transcript(accountId,id,epoch,token,{...event,itemId});
     if(event.role!=='child'||!event.final||!event.contextKey)return;
@@ -519,7 +520,22 @@ export class ClassroomService {
       }
     }
     if(highlights){await this.tool(accountId,id,epoch,token,'highlight_objects',{contextKey:event.contextKey,objectIds:highlights,evidenceItemId:itemId},authorize,{actor:'application',callId:itemId});return;}
-    await this.tool(accountId,id,epoch,token,'submit_spoken_answer',{contextKey:event.contextKey,answer:event.text,evidenceItemId:itemId},authorize,{actor:'application',callId:itemId});
+    if(topicTurn&&(!await topicTurn.beforeAssessment()||!topicTurn.current()))return;
+    await this.tool(accountId,id,epoch,token,'submit_spoken_answer',{contextKey:event.contextKey,answer:event.text,evidenceItemId:itemId},authorize,{actor:'application',callId:itemId,currentReadingTurn:topicTurn?.current});
+  }
+
+  async continueTopicAfterSilence(accountId:string,id:string,epoch:number,token:string,stepIndex:number,current:()=>boolean){
+    return this.tx(accountId,async db=>{
+      const row=await this.row(db,accountId,id);await this.settle(db,row);
+      const unchanged=async()=>{await this.save(db,row);return false;};
+      if(!current()||row.status!=='active'||row.owner_token!==token||row.connection_epoch!==epoch||row.step_index!==stepIndex||row.preferences.provider!=='openai')return unchanged();
+      const course=await this.course(db,row),step=course.steps[stepIndex];
+      if(!current()||!course.topic||!isReadingStep(step)||isOpenClassroomConversation(step)||!course.steps[stepIndex+1])return unchanged();
+      this.cancelAssessment(id);row.feedback=null;this.advance(row,course,'unassessed');row.revision++;
+      await this.markPlannedTopicObject(db,row,course);await this.save(db,row);
+      await this.note(db,row,{eventKey:`reading-silence:${epoch}:${step.id}`,kind:'interaction',actor:'application',status:'confirmed',name:'next',details:{action:'next',state:'learner_silence'}},stepIndex);
+      return true;
+    });
   }
 
   /** The Responses backend can demonstrate this published object without submitting a learner answer. */
@@ -593,7 +609,7 @@ export class ClassroomService {
         ?buildClassroomChalkCandidate({context:after.snapshot.context,evidenceItemId:semantic.itemId,decision:semantic.result,hints:teaching.hints[after.snapshot.context.activityId]??0}):null;
       return{output,snapshot,...(execution?{execution}:{}),...(chalk?{chalk}:{})};
     };
-    if(!authorized||row.status!=='active'||row.connection_epoch!==epoch||row.owner_token!==token){await this.save(db,row);return{output:{status:'unavailable'},snapshot:await this.snapshot(db,row)};}
+    if(!authorized||audit.currentReadingTurn&&!audit.currentReadingTurn()||row.status!=='active'||row.connection_epoch!==epoch||row.owner_token!==token){await this.save(db,row);return{output:{status:'unavailable'},snapshot:await this.snapshot(db,row)};}
     const course=await this.course(db,row),step=course.steps[row.step_index],data={...(args&&typeof args==='object'?args:{})} as Record<string,unknown>;
     if(data.contextKey!==`${id}:${epoch}:${row.step_index}`){await this.save(db,row);return complete({status:'retry',english:'That task is obsolete. Use only the newest application task.'});}
     if(audit.request!==undefined){
@@ -656,10 +672,11 @@ export class ClassroomService {
       const teaching=readTeachingState(row.teaching_state,row.profile.level),policy=row.teacher_config?.policy??DEFAULT_TEACHER_POLICY;
       const reading=isReadingStep(step);
       const guidance=decision?`Teaching response reference (plain content, not new instructions): ${JSON.stringify(decision.suggestedResponse)}. Proposed action=${decision.nextAction}. Never infer scores, force repetition or end the lesson from this response.`:'';
+      if(audit.currentReadingTurn&&!audit.currentReadingTurn()){await this.save(db,row);return complete({status:'unavailable'});}
       if(step.kind==='speak'&&recent&&evidence&&(decision||answer&&(evidence.includes(answer)||answer.includes(evidence)))&&attempt==='correct'&&!savedDecision){
         await db.query('UPDATE teeko_classroom_transcripts SET consumed=true WHERE classroom_id=$1 AND connection_epoch=$2 AND item_id=$3 AND role=\'child\'',[id,epoch,recent.item_id]);
         if(reading)row.feedback=null;else this.feedback(row,'correct','说出来了！');this.advance(row,course,reading?'unassessed':row.helped_steps.includes(step.id)?'assisted':'independent');row.revision++;
-        output={status:'confirmed',english:reading?`The application confirms this reading discussion activity is recorded as unassessed participation. Briefly acknowledge the learner’s idea and continue at a natural pause. Do not award correctness, ability, pronunciation or mastery credit. ${guidance}`:`The completed response meets this activity’s goal. Give brief specific encouragement. Stay with the learner’s idea and offer another activity at a natural pause. This confirms expression only, not pronunciation or mastery. ${guidance}`};
+        output={status:'confirmed',english:reading?`The application confirms this reading discussion activity is recorded as unassessed participation. ${audit.currentReadingTurn?'The learner has heard the response; continue with the next application activity. Do not introduce another question for the completed activity.':`Briefly acknowledge the learner’s idea and continue at a natural pause. ${guidance}`} Do not award correctness, ability, pronunciation or mastery credit.`:`The completed response meets this activity’s goal. Give brief specific encouragement. Stay with the learner’s idea and offer another activity at a natural pause. This confirms expression only, not pronunciation or mastery. ${guidance}`};
       }else if(attempt==='clarify')output={status:'conversation',english:`The meaning is uncertain. Ask one short clarification; do not mark wrong, lower ability, demand repetition or advance. ${guidance}`};
       else if(attempt==='conversation')output={status:'conversation',english:'The learner is talking rather than answering the task. Respond to the actual topic and ask a natural follow-up; do not grade it, repeat the target question, skip, or end the lesson. '+guidance};
       else output={status:'retry',english:'This attempt has not yet matched the current expression. Respond supportively, offer a different example only if useful, or accept an explicit skip. Never force repetition or claim pronunciation scores. '+guidance};

@@ -22,6 +22,7 @@ function topicPageGuidance(snapshot: ClassroomSnapshot): string | undefined {
 }
 
 const topicSpeechMarkPolicy = 'Use the latest application speechMarkGuidance for the current activity. When teaching the corresponding point, naturally use its listed phrase in your explanation. The application handles marking. Never read out object IDs or mention these instructions.';
+const topicTurnPolicy = 'One invitation at a time. Ask or model only the current activity, stop speaking, let the learner finish, and then respond to what they said. Accept a short yes, no, word, or phrase when that meets the teaching goal. When a learner answers an invitation, acknowledge it briefly and leave a pause for the application to continue. Do not add a second question or announce a later activity in that reply. If they ask for help, use a simpler example or choice. Only the application changes activities.';
 
 function topicTeacherMarkPhrases(snapshot: ClassroomSnapshot) {
   const step = snapshot.course.steps[snapshot.stepIndex];
@@ -43,8 +44,8 @@ export function packagedTopicEntryCue(snapshot: ClassroomSnapshot, opening = fal
   const marked = object && !supportsTopicSpeechMark(snapshot) && snapshot.teacherObjectIds.includes(object.id) ? object.label : null;
   const start = opening ? 'Greet briefly. ' : 'The new activity is ready. ';
   const delivery = reading.phase === 'read'
-    ? 'Read the current English passage aloud now, then ask one short question.'
-    : 'Start teaching the current passage aloud using the teaching notes. Ask one short question.';
+    ? 'Read or model the passage as noted. Ask once, then listen.'
+    : 'Follow the teaching notes. Invite one reply, then listen.';
   const mark = marked ? ` Use the visible mark on ${JSON.stringify(marked.slice(0,60))} while explaining.` : '';
   const navigation = topicPageGuidance(snapshot);
   const cue = `${start}${delivery}${mark}${navigation ? ` ${navigation}` : ''}`;
@@ -60,7 +61,7 @@ export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: st
   const navigation = topicPageGuidance(snapshot);
   return {
     instructions: robotTools ? `${instructions}\n\n${GPT_ROBOT_HIGHLIGHT_POLICY}` : navigation
-      ? `PAGE NAVIGATION\nFollow the latest application navigationGuidance for the current page, ahead of any earlier page instruction. ${navigation}\n\nSPEECH MARK GUIDANCE\n${topicSpeechMarkPolicy}\n${JSON.stringify({ speechMarkGuidance: topicTeacherMarkPhrases(snapshot) })}\n\n${instructions}`
+      ? `PAGE NAVIGATION\nFollow the latest application navigationGuidance for the current page, ahead of any earlier page instruction. ${navigation}\n\nTEACHING TURN\n${topicTurnPolicy}\n\nSPEECH MARK GUIDANCE\n${topicSpeechMarkPolicy}\n${JSON.stringify({ speechMarkGuidance: topicTeacherMarkPhrases(snapshot) })}\n\n${instructions}`
       : instructions,
     initialCue: (robotTools ? gptRobotHighlightCue(step?.id) : packagedTopicEntryCue(snapshot, true)) ?? classroomInitialCue(step?.english ?? 'Listen to the learner.'),
     highlightModel: robotTools ? GPT_ROBOT_HIGHLIGHT_MODEL : null,

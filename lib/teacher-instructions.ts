@@ -63,13 +63,14 @@ export function buildTeacherGuidance(snapshot:ClassroomSnapshot,config:FrozenTea
  const policy=config?.policy??DEFAULT_TEACHER_POLICY,step=snapshot.course.steps[snapshot.stepIndex],hints=state.hints[step?.id??'']??0;
  const reading=classroomReadingReference(snapshot);
  if(reading){
+  const last=state.last?.contextKey===`${snapshot.id}:${snapshot.connectionEpoch}:${snapshot.stepIndex}`?state.last:undefined;
   const guidance={effectiveLevel:state.level,pacing:policy.levels[state.level],language:snapshot.preferences.language,reading,
    ...(isTopicCourse(snapshot.course)?{interaction:'voice_only: no learner click or drawing controls. Invite spoken answers; teacher may highlight known objects. Pages change only after application confirmation.'}:{}),
    participation:'Reading is voluntary and unassessed. Use the current passage before asking one question. A recital, question or help request is not understanding. Never announce mastery or end automatically.',
    help:{used:hints,limit:policy.hintLimit,next:'offer a clue, choice or listening; respect refusal'},
    correction:{mode:policy.correction,rule:'Repair one clear sentence error naturally, preserving the learner meaning. No forced repetition.'},
    digression:{policy:policy.digression,exchanges:state.digressionTurns,rule:'follow the learner; invite a bridge only at a natural pause'},
-   lastTeachingDecision:state.last?{contextKey:state.last.contextKey.slice(0,100),result:{decision:state.last.result.decision,nextAction:state.last.result.nextAction,suggestedResponse:state.last.result.suggestedResponse.slice(0,180)}}:undefined};
+   lastTeachingDecision:last?{contextKey:last.contextKey.slice(0,100),result:{decision:last.result.decision,nextAction:last.result.nextAction,suggestedResponse:last.result.suggestedResponse.slice(0,180)}}:undefined};
   let text=JSON.stringify(guidance);
   if(text.length>2400){reading.teacherNotes='';reading.followUp='';guidance.lastTeachingDecision=undefined;text=JSON.stringify(guidance);}
   return text;
