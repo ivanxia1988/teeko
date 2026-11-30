@@ -25,4 +25,7 @@ test('camera diagnostics preserve a fixed failure reason through journal and exp
  assert.equal((exportClassroomDiagnostics(projectClassroomDiagnostics([row])).events[0] as Record<string,unknown>).visionErrorCode,'vision_timeout');
  assert.match(buildClassroomTimeline([row])[0].note??'',/超时/);
  assert.equal(sanitizeClassroomJournalEntry({...base,details:{visionErrorCode:'PRIVATE_UNKNOWN'}}).details?.visionErrorCode,undefined);
+ const projected=projectClassroomDiagnostics([row]);
+ (projected.events[0] as unknown as Record<string,unknown>).visionErrorCode='PRIVATE_UNKNOWN';
+ assert(!JSON.stringify(exportClassroomDiagnostics(projected)).includes('PRIVATE_UNKNOWN'));
 });
