@@ -101,6 +101,8 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
 
     const controller = new AbortController();
     operation.current = controller;
+    const pagehide = () => controller.abort();
+    window.addEventListener('pagehide', pagehide, { once: true });
     locked.current = true; setBusy(true); setError('');
     let media: ClassroomVoiceStart | undefined, handedOff = false;
     try {
@@ -121,6 +123,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
         if (failure instanceof AccountRequestError && (failure.status === 409 || failure.status === 503)) refreshReadiness();
       }
     } finally {
+      window.removeEventListener('pagehide', pagehide);
       if (media) closeTopicVoiceStart(media);
       operation.current = null;
       if (!handedOff) {

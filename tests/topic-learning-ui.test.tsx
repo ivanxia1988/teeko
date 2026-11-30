@@ -11,7 +11,7 @@ const { render, screen, fireEvent, cleanup, waitFor, act } = await import('@test
 const { TopicCatalog } = await import('../components/topics/topic-catalog');
 const { TopicDetail } = await import('../components/topics/topic-detail');
 const { TopicProfile } = await import('../components/topics/topic-profile');
-const { discardTopicVoiceStart, takeTopicVoiceStart, closeTopicVoiceStart } = await import('../lib/topic-voice-start');
+const { discardTopicVoiceStart, takeTopicVoiceStart, closeTopicVoiceStart, offerTopicVoiceStart, hasTopicVoiceStart, discardTopicVoiceStartOutside } = await import('../lib/topic-voice-start');
 
 const id = '10000000-0000-4000-8000-000000000001';
 const user = { id: 'learner', email: 'learner@example.com', profileComplete: true };
@@ -171,6 +171,36 @@ test('leaving while the microphone permission is pending closes any late stream'
   await act(async () => complete({ getTracks: () => [{ stop() { tracksStopped++; } }] } as unknown as MediaStream));
   assert.equal(tracksStopped, 1);
   assert(!calls.some(call => call.path.endsWith('/classrooms')));
+});
+
+function unclaimedMedia() {
+  let tracksStopped=0, contextsClosed=0;
+  const media = {
+    stream: { getTracks: () => [{ stop() { tracksStopped++; } }] } as unknown as MediaStream,
+    audioContext: { async close() { contextsClosed++; } } as AudioContext,
+  };
+  return { media, get tracksStopped() { return tracksStopped; }, get contextsClosed() { return contextsClosed; } };
+}
+
+test('pagehide promptly closes audio still awaiting classroom handoff', () => {
+  const fixture = unclaimedMedia();
+  offerTopicVoiceStart(id, fixture.media);
+  window.dispatchEvent(new dom.window.Event('pagehide'));
+  assert.equal(hasTopicVoiceStart(id), false);
+  assert.equal(fixture.tracksStopped, 1);
+  assert.equal(fixture.contextsClosed, 1);
+});
+
+test('a superseding route releases the prepared stream and preserves the intended classroom route', () => {
+  const fixture = unclaimedMedia();
+  offerTopicVoiceStart(id, fixture.media);
+  discardTopicVoiceStartOutside(`/topics/classroom/${id}`);
+  assert.equal(hasTopicVoiceStart(id), true);
+  assert.equal(fixture.tracksStopped, 0);
+  discardTopicVoiceStartOutside('/topics/me');
+  assert.equal(hasTopicVoiceStart(id), false);
+  assert.equal(fixture.tracksStopped, 1);
+  assert.equal(fixture.contextsClosed, 1);
 });
 
 test('a new account saves its profile before reading classroom preferences and starts the selected topic once', async () => {

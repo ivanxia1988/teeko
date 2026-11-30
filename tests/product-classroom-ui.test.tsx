@@ -36,7 +36,7 @@ test('published courses offer one real start action and never request microphone
  assert.equal(mediaCalls,0);
 });
 
-function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boolean;readyFirst?:boolean;pointResult?:boolean}={}){
+function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boolean;readyFirst?:boolean;pointResult?:boolean;holdConnect?:boolean;waitForClose?:Promise<void>}={}){
  const calls:{path:string,body?:{type?:string;expectedRevision?:number;events?:import('../lib/classroom-point-diagnostics').ClassroomPointDiagnosticEvent[]}}[]=[];
  let current=initial, stops=0,starts=0,disposes=0,visionStarts=0,visionStops=0;const chalkReceipts:string[]=[],chalkExpired:string[]=[],muted:boolean[]=[],points:{contextKey:string;objectId:string}[]=[],interactions:import('../lib/classroom-voice-client').ClassroomAnnotationInput[]=[];
  let callbacks:Parameters<import('../components/product/classroom.tsx').VoiceFactory>[0]|null=null;
@@ -48,7 +48,7 @@ function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boole
   if(body?.type==='end')current={...current,status:'ended',revision:current.revision+1,endReason:'manual',endedAt:'2026-11-01T00:01:00Z',elapsedSeconds:60};
   return Response.json({ok:true,classroom:current});
  };
- const voiceFactory:import('../components/product/classroom.tsx').VoiceFactory=options=>{callbacks=options;return{async start(){starts++;current={...current,status:'active',revision:current.revision+1};if(behavior.readyFirst){options.onState('connected');options.onSnapshot(current);}else{options.onSnapshot(current);options.onState('connected');}},async stop(){stops++;if(behavior.pauseOnStop)current={...current,status:'paused',revision:current.revision+1};options.onState('closed');},dispose(){disposes++;},setMuted(value){muted.push(value);},sendText(){},sendPoint(value:{contextKey:string;objectId:string}){points.push(value);return behavior.pointResult!==false;},chalkDisplayed(id){chalkReceipts.push(id);return true;},chalkExpired(id){chalkExpired.push(id);},sendInteraction(value){interactions.push(value);return true;},startVision(){visionStarts++;options.onVisionState?.({status:'starting',generation:visionStarts});return true;},stopVision(){visionStops++;options.onVisionState?.({status:'off',generation:visionStarts});}};};
+ const voiceFactory:import('../components/product/classroom.tsx').VoiceFactory=options=>{callbacks=options;return{async start(){starts++;if(behavior.holdConnect)return;current={...current,status:'active',revision:current.revision+1};if(behavior.readyFirst){options.onState('connected');options.onSnapshot(current);}else{options.onSnapshot(current);options.onState('connected');}},async stop(){stops++;if(behavior.waitForClose)await behavior.waitForClose;if(behavior.pauseOnStop)current={...current,status:'paused',revision:current.revision+1};options.onState('closed');},dispose(){disposes++;},setMuted(value){muted.push(value);},sendText(){},sendPoint(value:{contextKey:string;objectId:string}){points.push(value);return behavior.pointResult!==false;},chalkDisplayed(id){chalkReceipts.push(id);return true;},chalkExpired(id){chalkExpired.push(id);},sendInteraction(value){interactions.push(value);return true;},startVision(){visionStarts++;options.onVisionState?.({status:'starting',generation:visionStarts});return true;},stopVision(){visionStops++;options.onVisionState?.({status:'off',generation:visionStarts});}};};
  return{calls,muted,points,interactions,chalkReceipts,chalkExpired,chalk(value:import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null){callbacks?.onChalk?.(value);},voiceFactory,checkMicrophone:async()=>true,get visionStarts(){return visionStarts;},get visionStops(){return visionStops;},vision(value:import('../lib/classroom-vision').ClassroomVisionState){callbacks?.onVisionState?.(value);},get starts(){return starts;},get stops(){return stops;},get disposes(){return disposes;},disconnect(next:ClassroomSnapshot,state:'closed'|'error'='closed'){current=next;callbacks?.onState(state);},emit(next:ClassroomSnapshot){current=next;callbacks?.onSnapshot(next);},fail(next:ClassroomSnapshot){current=next;callbacks?.onFailure?.({code:'provider_error',message:'语音服务返回异常，课堂连接已停止，请重新连接。'});callbacks?.onError('语音服务返回异常，课堂连接已停止，请重新连接。');callbacks?.onState('error');}};
 }
 
@@ -61,6 +61,23 @@ test('a topic classroom opened directly starts voice on a click without a separa
  fireEvent.click(start);
  await waitFor(()=>assert.equal(f.starts,1));
  check(screen.getByRole('button',{name:'暂停课堂'}));
+});
+
+test('topic retry waits for the prior connection to release after cancel',async()=>{
+ let release!:()=>void;
+ const waitForClose=new Promise<void>(resolve=>{release=resolve;});
+ const f=fixture(snapshot,{holdConnect:true,waitForClose});
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+ fireEvent.click(await screen.findByRole('button',{name:'取消连接'}));
+ const retry=await screen.findByRole('button',{name:'重试连接'});
+ assert.equal(retry.hasAttribute('disabled'),true);
+ fireEvent.click(retry);
+ assert.equal(f.starts,1);
+ await act(async()=>release());
+ await waitFor(()=>assert.equal(retry.hasAttribute('disabled'),false));
+ fireEvent.click(retry);
+ assert.equal(f.starts,2);
 });
 
 test('a topic route with prepared audio connects on arrival without another learner click',async()=>{
