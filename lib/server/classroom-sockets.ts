@@ -259,6 +259,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     type GptAdvance={snapshot:ClassroomSnapshot;instructions:string;teachingGuidance?:string;cue:boolean;at:number;probe?:{id:string;playbackId:number;at:number}};
     let gptAdvance:GptAdvance|null=null,gptAdvanceTimer:ReturnType<typeof setTimeout>|undefined;
     let gptFirstAudioTimer:ReturnType<typeof setTimeout>|undefined;
+    type TopicReplyAttempt='initial'|'retry';
     type GptOutputGate={ackId?:string;acknowledged:boolean;lastOutputAt:number;quietMs:number;deadline:ReturnType<typeof setTimeout>;reportedReasons?:Set<GptAudioGateHoldReason>};
     const tracePlaybackHold = isWhalePreview(lease);
     let playbackHold: { reason: GptAudioGateHoldReason; startedAt: number; contextKey: string } | undefined;
@@ -536,12 +537,12 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(teacherProbeTimeout)clearTimeout(teacherProbeTimeout);teacherProbeTimeout=undefined;teacherProbePending=undefined;
       teacherQuality(teacherSamples.reset());
     };
-    const append = (kind: 'thinking' | 'commentary', content: string, delegationId: string | null = null,latencyParent?:DiagnosticSpan) => {
+    const append = (kind: 'thinking' | 'commentary', content: string, delegationId: string | null = null,latencyParent?:DiagnosticSpan,topicReplyAttempt?:TopicReplyAttempt) => {
       const chunks = kind === 'thinking' ? contextChunks(content) : [spokenUpdate(content)];
       let accepted = true, lastId = '';
       const span=diagnostic.create('application',latencyParent??(delegationId?diagnostic.lookup('tool',delegationId):kind==='commentary'&&!ready?diagnosticGreeting:undefined));
       for (const chunk of chunks) { lastId = eventId(); accepted = send(upstream, { type: `session.${kind}.append`, event_id: lastId, delegation_id: delegationId, content: chunk }) && accepted; }
-      if(accepted){diagnostic.bind('configuration',lastId,span);diagnostic.mark(span,kind==='thinking'?'context_updated':'response_requested');if(!protocol&&kind==='commentary'&&!gptOutputGate){latency.associate(span,latencyParent??(delegationId?diagnostic.lookup('tool',delegationId):undefined));latency.mark(span,'response_requested');gptLatencyResponse=span;diagnosticStream=undefined;awaitGptSpeech(span);}}
+      if(accepted){diagnostic.bind('configuration',lastId,span);diagnostic.mark(span,kind==='thinking'?'context_updated':'response_requested');if(!protocol&&kind==='commentary'&&!gptOutputGate){latency.associate(span,latencyParent??(delegationId?diagnostic.lookup('tool',delegationId):undefined));latency.mark(span,'response_requested');gptLatencyResponse=span;diagnosticStream=undefined;awaitGptSpeech(span,topicReplyAttempt);}}
       return accepted ? lastId : false;
     };
     const finish = () => {
@@ -641,10 +642,11 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       }
       latency.mark(diagnosticSpeech,'speech_stopped');
       const objective = lease.snapshot.course.steps[stepIndex]?.english ?? 'The lesson is finished.';
-      const cue=pacedTopic()&&topicTurn
-        ? 'Briefly respond to the completed learner turn, then stop and listen. If the learner answered the invitation, acknowledge just their answer without another question or page instruction. If they need help, give one simple clue or a short example, then pause. The application controls transitions.'
+      const topicReply=pacedTopic()&&!!topicTurn;
+      const cue=topicReply
+        ? 'The learner has not heard your reply to the completed learner turn. Say a brief response aloud now, then stop and listen. Acknowledge their answer without another question or page instruction. If they need help, give one simple clue or example. The application controls transitions.'
         : `Current objective: ${objective} Continue naturally from the learner's latest finished answer and the verified application state. Do not demand that they repeat a confirmed answer.`;
-      append('commentary',cue,null,diagnosticSpeech);
+      append('commentary',cue,null,diagnosticSpeech,topicReply?'initial':undefined);
     }
     function gateGptOutput() {
       if (protocol) return;
@@ -658,13 +660,23 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if (gptOutputGate) { gptOutputGate.ackId = id || undefined; gptOutputGate.acknowledged = false; }
     }
     function clearGptSpeechWait(){if(gptFirstAudioTimer)clearTimeout(gptFirstAudioTimer);gptFirstAudioTimer=undefined;}
-    function awaitGptSpeech(span:DiagnosticSpan){
+    function awaitGptSpeech(span:DiagnosticSpan,topicReplyAttempt?:TopicReplyAttempt){
       clearGptSpeechWait();silence.drawing();silenceProbe=null;
+      const scope=currentKey(),activity=learnerActivity,turn=topicTurn;
+      const progressMs=options.responseProgressMs??15000;
+      const firstWindow=Math.ceil(progressMs/2);
       gptFirstAudioTimer=setTimeout(()=>{
+        gptFirstAudioTimer=undefined;
+        if(topicReplyAttempt&&(stopped||gptOutputGate||!turn||turn!==topicTurn||activity!==learnerActivity||scope!==currentKey()))return;
+        if(topicReplyAttempt==='initial'){
+          journal({eventKey:`voice-retry:${randomUUID()}`,kind:'connection',actor:'application',status:'requested',name:'voice_response_retry',details:{...span,contextKey:scope,state:'gpt_first_audio'}});
+          if(!append('commentary','Your previous response was not played to the learner. Say a short reply aloud now to their last completed answer, then listen. Keep the current activity and do not introduce a new question or page.',null,span,'retry'))fail('transport_error');
+          return;
+        }
         diagnostic.mark(span,'error');
         journal({eventKey:`voice-timeout:${randomUUID()}`,kind:'connection',actor:'application',status:'failed',name:'voice_response_timeout',details:{...span,contextKey:currentKey(),errorCode:'response_timeout',state:'gpt_first_audio'}});
         fail('response_timeout');
-      },options.responseProgressMs??15000);
+      },topicReplyAttempt==='initial'?firstWindow:topicReplyAttempt==='retry'?progressMs-firstWindow:progressMs);
     }
     const clearQwenTimer = (timer: ReturnType<typeof setTimeout> | undefined) => { if (timer) { clearTimeout(timer); timers.delete(timer); } };
     const awaitQwenResponse = (milliseconds=options.responseAckMs??15000) => {

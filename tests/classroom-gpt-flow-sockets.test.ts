@@ -14,7 +14,7 @@ import type {ClassroomSnapshot} from '../lib/classroom-contract';
 type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:string;playbackId?:number;classroom?:ClassroomSnapshot};
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
-async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false){
+async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
  const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined;
  let toolCalls=0;
@@ -33,7 +33,7 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
    current={...current,revision:current.revision+1,stepIndex:1};const after=captureClassroomToolState(current);assert(after.ok);
    return{output:{status:'confirmed',english:'The learner participation was recorded. Continue naturally.'},snapshot:current,execution:{type:'tool.advance' as const,requestId:request.id,callId,before:before.snapshot.context,after:after.snapshot.context}};
   },journal:async event=>{journal.push(event);},closed:async()=>{}};
- const owner=attachClassroomSockets(app,{origin:'http://localhost:8080',open:async()=>lease,config:()=>({key:'fixture-not-real',model:'gpt-live-1',voice:'gleam',childDataReady:true}),connect:()=>new WebSocket(`ws://127.0.0.1:${up.port}`),heartbeatMs:60000,startupMs:2000,closeMs:30,gptAdvanceWaitMs,silencePromptEnabled:silencePromptMs!==undefined,silencePromptMs,connectionProbeMs:60000,createInputFilter});
+ const owner=attachClassroomSockets(app,{origin:'http://localhost:8080',open:async()=>lease,config:()=>({key:'fixture-not-real',model:'gpt-live-1',voice:'gleam',childDataReady:true}),connect:()=>new WebSocket(`ws://127.0.0.1:${up.port}`),heartbeatMs:60000,startupMs:2000,closeMs:30,gptAdvanceWaitMs,silencePromptEnabled:silencePromptMs!==undefined,silencePromptMs,connectionProbeMs:60000,createInputFilter,responseProgressMs});
  app.listen(0,'127.0.0.1');await once(app,'listening');const address=app.address();assert(address&&typeof address!=='string');
  const client=new WebSocket(`ws://127.0.0.1:${address.port}/ws/classrooms/${id}`,{headers:{Origin:'http://localhost:8080',Cookie:`teeko_session=${'f'.repeat(43)}`}});client.on('error',()=>{});client.on('message',raw=>down.push(JSON.parse(raw.toString()) as Wire));
  await once(client,'open');await waitFor(()=>down.some(e=>e.type==='ready')&&sent.some(e=>e.type==='session.commentary.append'));
@@ -192,6 +192,38 @@ test('topic silence follows two confirmed playback windows and offers help only 
   assert.equal(f.journal.filter(event=>event.name==='silence_prompt').length,1);
   assert.equal(f.transcripts.length,0);
  }finally{clearInterval(receipts);clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+for(const outcome of ['played','interrupted'] as const)test(`a silent requested topic reply retries only while the turn is current: ${outcome}`,async()=>{
+ const f=await fixture(false,undefined,false,'whale',undefined,8000,true,1000);
+ let providerSilence:ReturnType<typeof setInterval>|undefined;
+ const mic=setInterval(()=>f.input(0),100);
+ const audio=(sample:number)=>f.down.some(event=>event.type==='audio'&&event.audio&&Buffer.from(event.audio,'base64').includes(Buffer.from([sample&255,sample>>8])));
+ const retries=()=>f.journal.filter(event=>event.name==='voice_response_retry');
+ try{
+  f.output(1700,200);await waitFor(()=>audio(1700));
+  providerSilence=setInterval(()=>f.output(0,100),100);
+  f.input(1800,3);await f.flush();f.transcript('The dish caught whale spray.');
+  await new Promise(resolve=>setTimeout(resolve,650));
+  f.teacherTranscript('Right, it caught whale spray.');f.output(2300,200);
+  await waitFor(()=>f.transcripts.length===1);
+  await waitFor(()=>f.sent.some(event=>event.type==='session.commentary.append'&&event.content?.includes('completed learner turn')));
+  assert.equal(audio(2300),false,'Unbound early provider voice cannot reach the browser');
+  if(outcome==='interrupted'){
+   f.input(1800,3);await new Promise(resolve=>setTimeout(resolve,1050));
+   assert.equal(retries().length,0,'Starting a newer learner turn withdraws the retry');
+   assert.equal(f.down.some(event=>event.type==='error'),false);
+   return;
+  }
+  await waitFor(()=>retries().length>0||f.down.some(event=>event.type==='error'));
+  assert.equal(retries().length,1,'A quiet provider after the completed turn must get a bounded spoken retry');
+  assert.equal(f.down.some(event=>event.type==='error'),false);
+  f.teacherTranscript('Right, it caught whale spray.');f.output(2700,200);
+  await waitFor(()=>audio(2700));
+  await new Promise(resolve=>setTimeout(resolve,600));
+  assert.equal(retries().length,1);
+  assert.equal(f.down.some(event=>event.type==='error'),false);
+ }finally{clearInterval(mic);clearInterval(providerSilence);await f.close();}
 });
 
 test('GPT automatic advance preserves the current audio until fresh output quiet and browser drain',async()=>{
