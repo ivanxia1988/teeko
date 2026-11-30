@@ -113,6 +113,7 @@ const TOOL_TIMEOUT_MS=10000;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const pathPattern = new RegExp(`^/ws/classrooms/(${UUID})$`, 'i');
 const tools = new Set<string>(CLASSROOM_VOICE_TOOLS.map(tool => tool.name));
+const speechEchoText=(value:string)=>value.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 const bounded = (value: unknown, length: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= length;
 function pcmRms(pcm: Buffer) {
   let energy = 0;
@@ -253,7 +254,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     const pendingDelegations = new Map<string, { contextKey: string; timer: ReturnType<typeof setTimeout> }>();
     let utterance = '', utteranceKey = `${lease.id}:${lease.epoch}:${stepIndex}`, utteranceOverflow = false;
     let quietInput:{key:string;lastAt:number;voiceMs:number;quietMs:number}|null=null;
-    let rescuedUtterance=false;
+    let rescuedUtterance=false,rescuedTeacherReference='';
     let voicedMs = 0, silentMs = 0, lastPcmAt = 0, utteranceTimer: ReturnType<typeof setTimeout> | undefined;
     let completedSpeech: { contextKey: string; itemId: string; used: boolean } | undefined, qwenSpeechKey: string | undefined;
     let qwenSpeechSnapshot=latestSnapshot;
@@ -1426,7 +1427,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(latestPoint&&!pointTraceSeen.has(`${latestPoint.id}:playback_started:`))pointTrace(latestPoint.id,'cancelled','superseded');
       if (utteranceTimer) clearTimeout(utteranceTimer); utteranceTimer = undefined;
       labSpeech=undefined;gptPageCue=undefined;
-      quietInput=null;rescuedUtterance=false;
+      quietInput=null;rescuedUtterance=false;rescuedTeacherReference='';
       utterance = ''; utteranceOverflow = false; voicedMs = 0; silentMs = 0; completedSpeech = undefined;latestLearnerInput=null;latestPoint=null;confirmedPoint=null;gptPoint=null;qwenFailedInput=false;qwenSpeechInput=undefined;
       for (const [delegationId, pending] of pendingDelegations) {
         clearTimeout(pending.timer);
@@ -1456,9 +1457,13 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           if(topic){utterance='';utteranceOverflow=false;voicedMs=0;silentMs=0;resumeGptOutput();}
           return;
         }
+        if(rescuedUtterance&&rescuedTeacherReference&&rescuedTeacherReference.includes(speechEchoText(utterance))){
+          inputDiagnostics.transcript('discarded','unverified');
+          quietInput=null;rescuedUtterance=false;rescuedTeacherReference='';utterance='';voicedMs=0;silentMs=0;resumeGptOutput();return;
+        }
         diagnostic.mark(diagnosticSpeech,'speech_stopped');latency.mark(diagnosticSpeech,'speech_stopped');
         const text = utterance, itemId = randomUUID();
-        quietInput=null;rescuedUtterance=false;
+        quietInput=null;rescuedUtterance=false;rescuedTeacherReference='';
         utterance = ''; voicedMs = 0; silentMs = 0;
         if(!record('child', text, true, itemId, key))return;
         const cameraQuestion=topicCameraPolicy&&requestedLearnerCamera(text);
@@ -1889,8 +1894,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
               if(!topicCameraPolicy||!candidate||candidate.key!==currentKey()||Date.now()-candidate.lastAt>2500||Date.now()-lastPcmAt>500){inputDiagnostics.transcript('discarded','no_recent_audio');return;}
               // Low-energy audio alone never barges in. A fresh provider transcript
               // can corroborate it, provided it is not the teacher's own playback.
-              const normalize=(value:string)=>value.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
-              const words=normalize(event.delta),teacher=normalize(topicTeacherText);
+              const words=speechEchoText(event.delta),teacher=speechEchoText(topicTeacherText);
+              rescuedTeacherReference=Date.now()-silenceLastAudioAt<500?teacher:'';
               if(Date.now()-silenceLastAudioAt<500&&words.length>3&&teacher.includes(words)){inputDiagnostics.transcript('discarded','unverified');return;}
               const measuredQuiet=candidate.quietMs;
               observePcm(true);rescuedUtterance=true;

@@ -585,3 +585,14 @@ test('warm-up replies use persisted remaining turns before introducing the curre
   assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
  }finally{clearInterval(mic);clearInterval(output);await f.close();}
 });
+
+test('fragmented quiet teacher echo is rejected at the complete-turn boundary',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider');
+ try{
+  f.teacherTranscript('Can you see me now?');f.output(2000,200);
+  await waitFor(()=>f.down.some(e=>e.type==='audio'));
+  f.input(100,3);await f.flush();f.transcript('Can ');await f.flush();f.transcript('you see me now?');
+  f.input(0,12);f.output(0,650);await new Promise(resolve=>setTimeout(resolve,600));
+  assert.equal(f.transcripts.length,0);
+ }finally{await f.close();}
+});
