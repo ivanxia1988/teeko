@@ -18,3 +18,11 @@ test('input summaries survive projection and safe export and explain missing rec
  const [item]=buildClassroomTimeline([row]);
  assert.match(item.title,/输入/);assert.match(item.text??'',/50/);assert.match(item.text??'',/转写.*1/);assert.match(item.note??'',/不能.*判断|不等于/);
 });
+test('camera diagnostics preserve a fixed failure reason through journal and export without free error text',()=>{
+ const safe=sanitizeClassroomJournalEntry({...base,name:'camera_state',kind:'visual',status:'failed',details:{source:'camera',generation:2,state:'error',visionErrorCode:'vision_timeout',message:'PRIVATE_PROVIDER_BODY'}});
+ assert.equal(safe.details?.visionErrorCode,'vision_timeout');assert.equal(safe.details?.message,undefined);
+ const row={id:'1',createdAt:'2026-11-30T05:00:00Z',epoch:1,revision:1,stepIndex:0,text:null,correlationId:null,...safe} as ClassroomJournalEvent;
+ assert.equal((exportClassroomDiagnostics(projectClassroomDiagnostics([row])).events[0] as Record<string,unknown>).visionErrorCode,'vision_timeout');
+ assert.match(buildClassroomTimeline([row])[0].note??'',/超时/);
+ assert.equal(sanitizeClassroomJournalEntry({...base,details:{visionErrorCode:'PRIVATE_UNKNOWN'}}).details?.visionErrorCode,undefined);
+});

@@ -3,6 +3,7 @@ import {sanitizeClassroomJournalEntry,type ClassroomJournalEvent} from './classr
 import {CLASSROOM_POINT_CLIENT_STAGES,type ClassroomPointStage} from './classroom-point-diagnostics';
 import {audioContinuityHasGap,describeAudioContinuity} from './classroom-audio-diagnostics';
 import {inputDiagnosticsNeedAttention,describeClassroomInput} from './classroom-input-diagnostics';
+import type {ClassroomVisionErrorCode} from './classroom-vision';
 
 export type ClassroomTimelineItem={id:string;eventIds:string[];at:string;category:'child'|'teacher'|'action'|'visual'|'connection'|'issue';title:string;text:string|null;note:string|null;severity:'normal'|'warning'|'error';events:ClassroomJournalEvent[];latency?:ClassroomLatencySummary};
 export type ClassroomProgress={title:string;detail:string;tone:'neutral'|'warning'|'error';at:string|null};
@@ -45,6 +46,7 @@ const errorLabels:Record<string,string>={
  input_transcription_failed:'语音识别未完成',assessment_unavailable:'教学判断暂时不可用',assessment_cancelled:'教学判断已取消',audio_sync_timeout:'老师声音同步等待超时',configuration_timeout:'老师配置确认超时',
  audio_capture_failed:'麦克风采集异常',audio_capture_backlog:'麦克风采集积压',audio_playback_failed:'浏览器声音播放异常',audio_playback_backlog:'老师声音播放积压',lease_lost:'课堂连接权限已失效',journal_backpressure:'部分过程未记录',journal_write_failed:'部分过程未记录',
 };
+const visionErrorLabels:Record<ClassroomVisionErrorCode,string>={vision_invalid_frame:'画面格式或尺寸无效',vision_authorization:'画面分享权限校验未通过',vision_authentication:'视觉服务凭据未通过验证',vision_rate_limited:'视觉服务请求受到频率或额度限制',vision_provider_unavailable:'视觉服务暂时不可用',vision_timeout:'等待画面分析超时',vision_cancelled:'本次画面分析已取消',vision_result_invalid:'画面分析结果格式无效',vision_result_rejected:'画面分析结果未通过内容校验',vision_request_rejected:'视觉服务未接受本次画面请求',vision_transport:'画面请求传输失败',vision_unavailable:'当前视觉服务未配置或不支持'};
 function issueTitle(event:ClassroomJournalEvent){
  if(event.name==='voice_provider_failure'&&event.details.action==='recovery_check')return '语音请求被拒绝';
  if(event.name==='voice_request_recovery')return '语音恢复失败';
@@ -122,7 +124,7 @@ function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
   if(event.status!=='failed')return null;
  }
  if(event.kind==='utterance'&&(event.actor==='child'||event.actor==='teacher'))return item(event,event.actor,event.actor==='child'?'学生发言':'老师回复',event.text,event.actor==='teacher'?'播放未确认':event.details.source==='typed'?'文字输入。':null);
- if(isIssue(event))return item(event,'issue',issueTitle(event),null,event.name==='voice_provider_failure'&&event.details.action==='recovery_check'?'正在核验连接，尚未确认是否可以继续。':event.name==='voice_closed'&&event.details.errorCode?errorLabels[event.details.errorCode]??'具体原因尚未确认。':null);
+ if(isIssue(event))return item(event,'issue',issueTitle(event),null,event.details.visionErrorCode?visionErrorLabels[event.details.visionErrorCode]:event.name==='voice_provider_failure'&&event.details.action==='recovery_check'?'正在核验连接，尚未确认是否可以继续。':event.name==='voice_closed'&&event.details.errorCode?errorLabels[event.details.errorCode]??'具体原因尚未确认。':null);
  if(overlapReplyRequested(event))return item(event,'connection','已请求老师补答最新一句',null,'上一轮发生打断；这里记录的是补答请求，声音与播放结果另行记录。');
  if(event.kind==='tool')return internalTools.has(event.name)&&!appliedHighlight(event)?null:actionItem([event]);
  if(technicalNames.has(event.name)||event.details.phase)return null;
@@ -130,7 +132,7 @@ function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
   const camera=event.details.source==='camera'||event.name==='camera_state',subject=camera?'相机画面分享':'教材画面分享';
   const state=event.details.state;
   const action=state==='sharing'?'已开启':state==='off'?'已关闭':state==='starting'?'正在开启':state==='unavailable'?'不可用':state==='error'?'失败':null;
-  return action?item(event,'visual',action==='正在开启'?`正在开启${subject}`:`${subject}${action}`,null,null):null;
+  return action?item(event,'visual',action==='正在开启'?`正在开启${subject}`:`${subject}${action}`,null,event.details.visionErrorCode?visionErrorLabels[event.details.visionErrorCode]:null):null;
  }
  const labels:Record<string,{category:ClassroomTimelineItem['category'];title:string}>={
   classroom_created:{category:'connection',title:'创建课堂'},connection_started:{category:'connection',title:'正在连接课堂'},voice_connected:{category:'connection',title:'课堂语音已连接'},voice_closed:{category:'connection',title:'语音连接已关闭'},connection_released:{category:'connection',title:'课堂连接已释放'},

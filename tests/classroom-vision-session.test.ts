@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ClassroomVisionSession,decodeClassroomVisionJpeg} from '../lib/server/classroom-vision-session.ts';
+import {ClassroomVisionError,type ClassroomVisionState} from '../lib/classroom-vision';
 const image=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
 const frame=(generation=1,sequence=1)=>({type:'vision.frame',generation,sequence,image});
 function fixture(provider:'qwen'|'openai'='qwen'){
@@ -32,6 +33,27 @@ for(const change of ['stop','task','close'] as const)test(`late GPT image result
 test('vision errors and bad frames do not throw a media failure or accept client supplied provider choices',async()=>{
  const f=fixture();await f.session.handle({type:'vision.start',generation:1,provider:'openai'});await f.session.handle(frame());assert.equal(f.images.length,0);
  await f.session.handle({type:'vision.start',generation:2});await f.session.handle({...frame(2),image:'not-an-image'});assert.equal(f.images.length,0);f.session.close();
+});
+test('a malformed camera frame publishes its safe reason with the matching generation',async()=>{
+ const f=fixture();await f.session.handle({type:'vision.start',generation:2});
+ await f.session.handle({...frame(2),image:'PRIVATE_INVALID_FRAME'});
+ assert.deepEqual(f.statuses.at(-1),{status:'error',generation:2,message:'画面暂时无法分享，语音仍可继续。请重试。',errorCode:'vision_invalid_frame'});f.session.close();
+});
+test('provider observer errors publish only the safe code and late errors cannot contaminate a new task',async()=>{
+ let reject!:(error:Error)=>void,key='c:1:0';const states:ClassroomVisionState[]=[];
+ const session=new ClassroomVisionSession({provider:'openai',context:()=>({key,objective:'Look.'}),authorize:async()=>true,canSendQwen:()=>false,sendQwen:()=>false,status:state=>states.push(state),sharingChanged:()=>{},observed:()=>{},observe:()=>new Promise((_resolve,j)=>{reject=j;})});
+ await session.handle({type:'vision.start',generation:1});await session.handle(frame());reject(new ClassroomVisionError('vision_rate_limited'));await new Promise(r=>setImmediate(r));
+ assert.equal(states.at(-1)?.errorCode,'vision_rate_limited');
+ await session.handle({type:'vision.start',generation:2});await new Promise(r=>setTimeout(r,1));
+ // A scoped failure after a task switch must not turn off the replacement camera.
+ const stale=new ClassroomVisionSession({provider:'openai',context:()=>({key,objective:'Look.'}),authorize:async()=>true,canSendQwen:()=>false,sendQwen:()=>false,status:state=>states.push(state),sharingChanged:()=>{},observed:()=>{},observe:()=>new Promise((_resolve,j)=>{reject=j;})});
+ await stale.handle({type:'vision.start',generation:1});await stale.handle(frame());key='c:1:1';stale.contextChanged();const count=states.length;reject(new Error('PRIVATE_PROVIDER_BODY'));await new Promise(r=>setImmediate(r));assert.equal(states.length,count);assert.equal(stale.sharing,true);
+ session.close();stale.close();
+});
+test('authorization failure after an observation is distinguished from a provider failure',async()=>{
+ let calls=0;const states:ClassroomVisionState[]=[];
+ const session=new ClassroomVisionSession({provider:'openai',context:()=>({key:'c:1:0',objective:'Look.'}),authorize:async()=>{if(++calls===2)throw Error('PRIVATE_DATABASE_DETAIL');return true;},canSendQwen:()=>false,sendQwen:()=>false,status:state=>states.push(state),sharingChanged:()=>{},observed:()=>{assert.fail('Rejected authorization cannot publish observations');},observe:async()=>({visible:true,description:'A red cup.'})});
+ await session.handle({type:'vision.start',generation:1});await session.handle(frame());await new Promise(r=>setImmediate(r));assert.equal(states.at(-1)?.errorCode,'vision_authorization');assert(!JSON.stringify(states).includes('PRIVATE'));session.close();
 });
 
 test('authorization delays cannot reorder frames or burst old images into a later media window',async()=>{

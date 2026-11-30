@@ -1,4 +1,4 @@
-import {CLASSROOM_VISION_MAX_BASE64,CLASSROOM_VISION_MAX_WIDTH,CLASSROOM_VISION_MAX_HEIGHT,CLASSROOM_VISION_OPENAI_INTERVAL_MS,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
+import {CLASSROOM_VISION_MAX_BASE64,CLASSROOM_VISION_MAX_WIDTH,CLASSROOM_VISION_MAX_HEIGHT,CLASSROOM_VISION_OPENAI_INTERVAL_MS,classroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
 
 /** Header inspection only; the provider decodes bounded JPEG, never arbitrary URLs or files. */
 export function decodeClassroomVisionJpeg(image:unknown):{width:number;height:number}|null{
@@ -44,23 +44,23 @@ export class ClassroomVisionSession{
  private readonly now:()=>number;
  constructor(private readonly deps:Dependencies){this.now=deps.now??Date.now;}
  get sharing(){return this.active&&!this.closed;}
- private publish(status:ClassroomVisionState['status'],message?:string){if(!this.closed)this.deps.status({status,generation:this.generation,...(message?{message}:{})});}
+ private publish(status:ClassroomVisionState['status'],message?:string,errorCode?:ClassroomVisionErrorCode){if(!this.closed)this.deps.status({status,generation:this.generation,...(message?{message}:{}),...(errorCode?{errorCode}:{})});}
  private clear(){this.request?.abort();this.request=null;if(this.expiry)clearTimeout(this.expiry);this.expiry=null;if(this.frameRetry)clearTimeout(this.frameRetry);this.frameRetry=null;}
- private off(status:ClassroomVisionState['status']='off',message?:string){this.active=false;this.clear();this.deps.invalidated?.();this.deps.sharingChanged(false);this.publish(status,message);}
- private failure(){this.off('error','画面暂时无法分享，语音仍可继续。请重试。');}
+ private off(status:ClassroomVisionState['status']='off',message?:string,errorCode?:ClassroomVisionErrorCode){this.active=false;this.clear();this.deps.invalidated?.();this.deps.sharingChanged(false);this.publish(status,message,errorCode);}
+ private failure(code:ClassroomVisionErrorCode='vision_provider_unavailable'){this.off('error','画面暂时无法分享，语音仍可继续。请重试。',code);}
  async handle(raw:Record<string,unknown>){
   if(this.closed)return;
   if(raw.type==='vision.start'){
    if(!keys(raw,['type','generation'])||!integer(raw.generation)||raw.generation<=this.generation)return;
    this.clear();this.deps.invalidated?.();this.generation=raw.generation;this.sequence=0;this.firstObservation=true;
-   if(this.deps.provider==='grok'||this.deps.provider==='openai'&&!this.deps.observe){this.off('unavailable','视觉服务暂不可用，仍可语音上课。');return;}
+   if(this.deps.provider==='grok'||this.deps.provider==='openai'&&!this.deps.observe){this.off('unavailable','视觉服务暂不可用，仍可语音上课。','vision_unavailable');return;}
    this.active=true;this.deps.sharingChanged(true);this.publish('starting');return;
   }
   if(raw.type==='vision.stop'){
    if(keys(raw,['type','generation'])&&raw.generation===this.generation)this.off();return;
   }
   if(raw.type!=='vision.frame'||!this.active||raw.generation!==this.generation)return;
-  if(!keys(raw,['type','generation','sequence','image'])||!integer(raw.sequence)||!decodeClassroomVisionJpeg(raw.image)){this.failure();return;}
+  if(!keys(raw,['type','generation','sequence','image'])||!integer(raw.sequence)||!decodeClassroomVisionJpeg(raw.image)){this.failure('vision_invalid_frame');return;}
   if(raw.sequence<=this.sequence)return;
   this.sequence=raw.sequence;
   if(this.frameRetry)clearTimeout(this.frameRetry);this.frameRetry=null;
@@ -73,14 +73,14 @@ export class ClassroomVisionSession{
   if(!current())return;
   const delay=950-(this.now()-Math.max(this.lastFrameAt,this.lastSentAt));if(delay>0){retry(delay);return;}
   this.lastFrameAt=this.now();
-  let authorized=false;try{authorized=await this.deps.authorize();}catch{if(current())this.failure();return;}
+  let authorized=false;try{authorized=await this.deps.authorize();}catch{if(current())this.failure('vision_authorization');return;}
   if(!current())return;
-  if(!authorized){this.off();return;}
+  if(!authorized){this.off('off',undefined,'vision_authorization');return;}
   const sentAt=this.now();if(sentAt-this.lastSentAt<950){retry(950-(sentAt-this.lastSentAt));return;}
   const image=raw.image as string;
   if(this.deps.provider==='qwen'){
    if(!this.deps.canSendQwen())return;
-   if(!this.deps.sendQwen(image)){this.failure();return;}
+   if(!this.deps.sendQwen(image)){this.failure('vision_transport');return;}
    this.lastSentAt=sentAt;this.publish('sharing');return;
   }
   if(this.request||sentAt<this.nextObservationAt)return;
@@ -88,19 +88,23 @@ export class ClassroomVisionSession{
   const controller=new AbortController();this.request=controller;
   void this.deps.observe!({image,contextKey:context.key,objective:context.objective,...(this.deps.source?{source:this.deps.source}:{})},controller.signal).then(async observation=>{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=OBSERVATION_TTL)return;
-   const authorized=await this.deps.authorize();
+   let authorized=false;
+   try{authorized=await this.deps.authorize();}catch{
+    if(!controller.signal.aborted&&!this.closed&&this.active&&generation===this.generation&&context.key===this.deps.context().key&&this.now()-receivedAt<OBSERVATION_TTL)this.failure('vision_authorization');
+    return;
+   }
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=OBSERVATION_TTL)return;
-   if(!authorized){this.off();return;}
-   if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300){this.failure();return;}
+   if(!authorized){this.off('off',undefined,'vision_authorization');return;}
+   if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300){this.failure('vision_result_invalid');return;}
    const first=this.firstObservation;this.firstObservation=false;
    this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs:receivedAt+OBSERVATION_TTL});this.publish('sharing');
    if(this.expiry)clearTimeout(this.expiry);
    this.expiry=setTimeout(()=>{this.expiry=null;if(!this.closed&&this.active&&generation===this.generation){this.deps.invalidated?.();this.publish('starting');}},Math.max(0,OBSERVATION_TTL-(this.now()-receivedAt)));this.expiry.unref?.();
-  }).catch(()=>{if(!controller.signal.aborted&&!this.closed&&this.active&&generation===this.generation)this.failure();}).finally(()=>{if(this.request===controller)this.request=null;});
+  }).catch(error=>{if(!controller.signal.aborted&&!this.closed&&this.active&&generation===this.generation&&context.key===this.deps.context().key)this.failure(classroomVisionErrorCode(error));}).finally(()=>{if(this.request===controller)this.request=null;});
   };
   await processFrame();
  }
- imageRejected(){if(this.active&&!this.closed)this.failure();}
+ imageRejected(){if(this.active&&!this.closed)this.failure('vision_request_rejected');}
  contextChanged(){if(!this.active||this.closed)return;this.clear();this.deps.invalidated?.();this.publish('starting');}
  close(){this.clear();this.active=false;this.closed=true;}
 }

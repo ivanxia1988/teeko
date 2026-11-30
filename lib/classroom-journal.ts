@@ -2,6 +2,7 @@ import {z} from 'zod';
 import {classroomPointJournalDetailsSchema} from './classroom-point-diagnostics';
 import {audioContinuityStatsSchema} from './classroom-audio-diagnostics';
 import {classroomInputStatsSchema} from './classroom-input-diagnostics';
+import {CLASSROOM_VISION_ERROR_CODES} from './classroom-vision';
 
 export const classroomJournalKindSchema=z.enum(['utterance','interaction','tool','connection','visual']);
 export const classroomJournalActorSchema=z.enum(['child','teacher','application','provider']);
@@ -47,6 +48,7 @@ export function sanitizeClassroomProviderErrorDetails(value:unknown):ClassroomPr
 }
 export const classroomJournalDetailsSchema=z.object({
  inputStats:classroomInputStatsSchema.optional(),
+ visionErrorCode:z.enum(CLASSROOM_VISION_ERROR_CODES).optional(),
  audioStats:audioContinuityStatsSchema.optional(),
  ...classroomPointJournalDetailsSchema.shape,
  ...classroomProviderErrorDetailsSchema.shape,
@@ -82,16 +84,18 @@ export function sanitizeClassroomJournalText(value:string,limit=6000):string{
 export function sanitizeClassroomJournalEntry(value:unknown):ClassroomJournalEntry{
  const entry=entrySchema.parse(value),details:Record<string,unknown>={};
  const providerFailure=entry.name==='voice_provider_failure'||Object.keys(classroomProviderErrorDetailsSchema.shape).some(key=>entry.details?.[key]!==undefined);
+ const visionFailure=(entry.name==='camera_state'||entry.name==='board_state')&&(entry.status==='failed'||entry.details?.visionErrorCode!==undefined);
  for(const [key,schema] of Object.entries(classroomJournalDetailsSchema.shape)){
-  if(providerFailure&&key==='message')continue;
+  if((providerFailure||visionFailure)&&key==='message')continue;
   const raw=entry.details?.[key];if(raw===undefined)continue;
   if(entry.name==='voice_request_recovery'&&key==='state'&&!(CLASSROOM_VOICE_RECOVERY_STATES as readonly unknown[]).includes(raw))continue;
   if(entry.name==='voice_provider_failure'&&key==='action'&&!(CLASSROOM_PROVIDER_ERROR_ACTIONS as readonly unknown[]).includes(raw))continue;
+  if(visionFailure&&key==='errorCode'&&!(CLASSROOM_VISION_ERROR_CODES as readonly unknown[]).includes(raw))continue;
   const field=typeof raw==='string'?sanitizeClassroomJournalText(raw,1000):Array.isArray(raw)?raw.map(item=>typeof item==='string'?sanitizeClassroomJournalText(item,100):item):raw;
   const parsed=schema.safeParse(field);if(parsed.success)details[key]=parsed.data;
  }
  const {text,correlationId,...base}=entry;
- return {...base,eventKey:sanitizeClassroomJournalText(entry.eventKey,200),name:sanitizeClassroomJournalText(entry.name,80),...(!providerFailure&&text!==undefined?{text:sanitizeClassroomJournalText(text)}:{}),...(!providerFailure&&correlationId!==undefined?{correlationId:sanitizeClassroomJournalText(correlationId,200)}:{}),details:classroomJournalDetailsSchema.parse(details)};
+ return {...base,eventKey:sanitizeClassroomJournalText(entry.eventKey,200),name:sanitizeClassroomJournalText(entry.name,80),...(!providerFailure&&!visionFailure&&text!==undefined?{text:sanitizeClassroomJournalText(text)}:{}),...(!providerFailure&&!visionFailure&&correlationId!==undefined?{correlationId:sanitizeClassroomJournalText(correlationId,200)}:{}),details:classroomJournalDetailsSchema.parse(details)};
 }
 
 const calendarDate=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const parsed=new Date(`${value}T00:00:00Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;});

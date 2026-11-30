@@ -7,6 +7,14 @@ const input = {image,contextKey:'classroom:1:0',objective:'Find a red object.'};
 const signal = () => new AbortController().signal;
 const result = (observation:unknown={visible:true,description:'A person is holding a red book.'}) => ({status:'completed',output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:JSON.stringify(observation)}]}]});
 const fakeFetch = (body:unknown):typeof fetch => async()=>Response.json(body);
+test('vision failures expose fixed diagnostic reasons without provider response content',async()=>{
+ for(const [status,code] of [[401,'vision_authentication'],[429,'vision_rate_limited'],[503,'vision_provider_unavailable']] as const){
+  const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async()=>new Response('PRIVATE_PROVIDER_BODY',{status})});
+  await assert.rejects(observer(input,signal()),error=>error instanceof Error&&(error as Error&{code?:string}).code===code&&!JSON.stringify(error).includes('PRIVATE'));
+ }
+ const observer=createOpenAIClassroomVision({apiKey:'fixture',timeoutMs:5,fetch:async()=>new Promise<Response>(()=>{})});
+ await assert.rejects(observer(input,signal()),error=>error instanceof Error&&(error as Error&{code?:string}).code==='vision_timeout');
+});
 async function rejectsSafely(operation:Promise<unknown>) {
   await assert.rejects(operation,error=>error instanceof Error&&error.message==='画面观察暂时不可用，请稍后重试。'&&!error.cause);
 }
