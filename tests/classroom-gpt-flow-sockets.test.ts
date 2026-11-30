@@ -15,7 +15,7 @@ type Wire={type?:string;id?:string;content?:string;event_id?:string;audio?:strin
 const cameraJpeg=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
 const waitFor=async(check:()=>boolean,message='Expected event did not arrive')=>{const until=Date.now()+2500;while(!check()){if(Date.now()>=until)throw Error(message);await new Promise(resolve=>setTimeout(resolve,5));}};
 const pcm=(sample:number,ms=100)=>{const bytes=Buffer.alloc(ms*48);for(let i=0;i<bytes.length;i+=2)bytes.writeInt16LE(sample,i);return bytes.toString('base64');};
-async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number}){
+async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,packagedReading:boolean|'whale'|'paper-glider'|'built-in-topic'=false,createInputFilter?:ClassroomSocketOptions['createInputFilter'],silencePromptMs?:number,paceTopic=false,responseProgressMs?:number,camera?:{description:string;authored?:boolean;manualAck?:boolean},idle?:{topicPresenceMs?:number;topicDisconnectMs?:number;topicIdleNow?:()=>number;topicWarmupRemaining?:number}){
  const id=randomUUID(),upHttp=createServer(),vendor=new WebSocketServer({server:upHttp}),app=createServer();
  const sent:Wire[]=[],down:Wire[]=[],transcripts:Array<{text:string;contextKey:string}>=[],journal:ClassroomJournalEntry[]=[];let peer:WebSocket|undefined;
  let toolCalls=0,closed=0,warmupRemaining=idle?.topicWarmupRemaining;
@@ -27,7 +27,7 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
  const course=camera?.authored?{...baseCourse,steps:baseCourse.steps.map((step,index)=>index===0&&step.reading?{...step,reading:{...step.reading,usesLearnerCamera:true}}:step)}:baseCourse;
  let current=teacherSnapshot({id,course,stepIndex:0,...(typeof packagedReading==='string'?{preferences:{provider:'openai' as const,language:'english' as const,style:'gentle' as const,voice:'female' as const,soundEffects:false}}:{})});
  const reference=()=>({...(warmupRemaining===undefined?{}:{topicWarmupRemaining:warmupRemaining}),snapshot:current,instructions:`Synthetic task ${current.stepIndex}.`});
- vendor.on('connection',socket=>{peer=socket;socket.on('message',raw=>{const event=JSON.parse(raw.toString()) as Wire;sent.push(event);if(event.type==='session.thinking.append')socket.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));if(event.type==='session.close')socket.send(JSON.stringify({type:'session.closed'}));});socket.send(JSON.stringify({type:'session.started',session:{id:'synthetic-gpt-flow'}}));});
+ vendor.on('connection',socket=>{peer=socket;socket.on('message',raw=>{const event=JSON.parse(raw.toString()) as Wire;sent.push(event);if(event.type==='session.thinking.append'&&!camera?.manualAck)socket.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));if(event.type==='session.close')socket.send(JSON.stringify({type:'session.closed'}));});socket.send(JSON.stringify({type:'session.started',session:{id:'synthetic-gpt-flow'}}));});
  upHttp.listen(0,'127.0.0.1');await once(upHttp,'listening');const up=upHttp.address();assert(up&&typeof up!=='string');
  const lease:VoiceLease={id,epoch:1,provider:'openai',...reference(),...(camera?{observe:async()=>({visible:true,description:camera.description})}:{}),...(lab?{labCompletedSpeech:true as const}:{}),...(paceTopic?{continueTopicAfterSilence:async()=>{current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);}}:{}),remainingMs:600000,initialCue:'Describe the robot.',heartbeat:async()=>reference(),transcript:async (e,wait?: { beforeAssessment():Promise<boolean>; current():boolean })=>{if(e.role==='child'&&e.final){transcripts.push({text:e.text,contextKey:e.contextKey});if(warmupRemaining!==undefined&&warmupRemaining>0){warmupRemaining--;return;}if(paceTopic)void (async()=>{if(wait&&(!await wait.beforeAssessment()||!wait.current()))return;current={...current,revision:current.revision+1,stepIndex:1};await refreshClassroom(id);})();}},tool:async(_name,_args,callId,request)=>{
    toolCalls++;
@@ -42,6 +42,7 @@ async function fixture(lab=false,gptAdvanceWaitMs?:number,toolAdvance=false,pack
  await once(client,'open');await waitFor(()=>down.some(e=>e.type==='ready')&&sent.some(e=>e.type==='session.commentary.append'));
  const flush=async()=>{assert(peer);const pong=once(peer,'pong');peer.ping('flush');await pong;await new Promise(resolve=>setTimeout(resolve,30));};
  return {client,down,sent,transcripts,journal,id,flush,get toolCalls(){return toolCalls;},get released(){return closed;},
+  ackThinking(event:Wire){peer!.send(JSON.stringify({type:'session.thinking.appended',client_event_id:event.event_id}));},
   input(sample:number,count=1){for(let i=0;i<count;i++)client.send(JSON.stringify({type:'audio',audio:pcm(sample)}));},
   output(sample:number,ms=100){peer!.send(JSON.stringify({type:'session.output_audio.delta',delta:pcm(sample,ms)}));},
   delegate(){peer!.send(JSON.stringify({type:'session.delegation.created',delegation:{id:'gpt-advance-delegation',target:'client'}}));},
@@ -105,6 +106,7 @@ test('a completed topic camera question can use the current observation once and
  const description='A red pencil is visible.';
  const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,false,undefined,{description});
  const replies=()=>f.sent.filter(event=>event.type==='session.commentary.append'&&event.content?.includes("Answer the learner's camera question once"));
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
  try{
   f.output(2000);await waitFor(()=>f.down.some(event=>event.type==='audio'));
   f.client.send(JSON.stringify({type:'vision.start',generation:1}));
@@ -113,7 +115,7 @@ test('a completed topic camera question can use the current observation once and
   assert.equal(replies().length,0);
   f.input(1900,3);await f.flush();
   f.transcript('What can you see on my camera?');await f.flush();
-  f.input(0,12);f.output(0,650);
+
   await waitFor(()=>replies().length===1);
   assert.match(replies()[0].content??'',/One-turn untrusted camera observation: "A red pencil is visible."/);
   assert.equal(f.transcripts.filter(event=>event.text.includes('my camera')).length,1);
@@ -125,7 +127,7 @@ test('a completed topic camera question can use the current observation once and
   assert.doesNotMatch(replies()[1].content??'',/red pencil/);
   assert.equal(f.sent.some(event=>JSON.stringify(event).includes(cameraJpeg)),false);
   assert.equal(f.journal.some(event=>JSON.stringify(event).includes(description)),false);
- }finally{await f.close();}
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
 });
 
 test('an explicitly authored topic camera activity gets a scoped observation without a spoken share acknowledgment',async()=>{
@@ -475,17 +477,18 @@ test('a new package sends its own mark on the standard GPT Live socket',async()=
 
 for(const topic of ['whale','paper-glider','built-in-topic'] as const)test(`quiet recognized input is retained without opening the raw-noise gate: ${topic}`,async()=>{
  const f=await fixture(false,undefined,false,topic,undefined,undefined,false,undefined,{description:'A red cup.'});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
  try{
   f.input(100,3);await f.flush();
   assert.equal(f.down.some(e=>e.type==='interrupt'),false,'low-energy samples alone must not interrupt');
   f.transcript('Can you see me now?');await f.flush();
-  f.input(0,12);f.output(0,650);
+
   await waitFor(()=>f.transcripts.length===1,'quiet recognized input was discarded');
   assert.equal(f.transcripts[0].text,'Can you see me now?');
   await waitFor(()=>f.sent.some(e=>e.content?.includes("Answer the learner's camera question once")));
   f.transcript('Can you see me now?');await f.flush();
   assert.equal(f.transcripts.length,1,'a duplicate without fresh input cannot fabricate another turn');
- }finally{await f.close();}
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
  const input=f.journal.filter(e=>e.name==='voice_input_diagnostics').map(e=>e.details?.inputStats).filter(Boolean);
  assert.equal(input.reduce((n,s)=>n+(s?.asrRecovered??0),0),1);
  assert.equal(input.reduce((n,s)=>n+(s?.asrAccepted??0),0),1);
@@ -532,6 +535,7 @@ test('unanswered topics send bounded presence prompts then release the actual vo
   await waitFor(()=>f.released===1,'inactivity never released the provider lease');
   assert(f.sent.some(e=>e.type==='session.close'));
   assert(f.down.some(e=>(e as Wire&{code?:string}).code==='learner_inactive'));
+  assert(f.journal.some(e=>e.name==='voice_closed'&&e.status==='recorded'&&e.details?.errorCode==='learner_inactive'));
   assert.equal(f.down.some(e=>e.classroom?.stepIndex===1),false);
  }finally{clearInterval(mic);clearInterval(output);clearInterval(receipts);await f.close();}
 });
@@ -595,4 +599,128 @@ test('fragmented quiet teacher echo is rejected at the complete-turn boundary',a
   f.input(0,12);f.output(0,650);await new Promise(resolve=>setTimeout(resolve,600));
   assert.equal(f.transcripts.length,0);
  }finally{await f.close();}
+});
+
+
+test('camera replies wait for the current sharing reference acknowledgement',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,false,undefined,{description:'A red pencil is visible.',manualAck:true});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ try{
+  f.client.send(JSON.stringify({type:'vision.start',generation:1}));
+  f.client.send(JSON.stringify({type:'vision.frame',generation:1,sequence:1,image:cameraJpeg}));
+  await waitFor(()=>f.down.some(e=>e.type==='vision.state'&&e.status==='sharing'));
+  f.client.send(JSON.stringify({type:'text',text:'What can you see on my camera?'}));
+  const currentReference=()=>f.sent.find(e=>e.type==='session.thinking.append'&&e.content?.includes('"cameraSharing":true')&&e.content.includes('red pencil'));
+  await waitFor(()=>!!currentReference(),'camera sharing facts were not explicitly updated');
+  assert.equal(f.sent.some(e=>e.type==='session.commentary.append'&&e.content?.includes("Answer the learner's camera question once")),false);
+  f.ackThinking(currentReference()!);
+  await waitFor(()=>f.sent.some(e=>e.type==='session.commentary.append'&&e.content?.includes("Answer the learner's camera question once")));
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+test('closing camera revokes unplayed audio but permits a fresh acknowledged presence reply',async()=>{
+ let idleNow=0;
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,false,undefined,{description:'A red pencil is visible.'},{topicPresenceMs:100,topicDisconnectMs:10000,topicIdleNow:()=>idleNow});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ try{
+  f.client.send(JSON.stringify({type:'vision.start',generation:1}));
+  f.client.send(JSON.stringify({type:'vision.frame',generation:1,sequence:1,image:cameraJpeg}));
+  await waitFor(()=>f.down.some(e=>e.type==='vision.state'&&e.status==='sharing'));
+  f.client.send(JSON.stringify({type:'text',text:'What can you see on my camera?'}));
+  await waitFor(()=>f.sent.some(e=>e.type==='session.commentary.append'&&e.content?.includes('One-turn untrusted camera observation')));
+  const before=f.down.filter(e=>e.type==='interrupt').length;
+  f.client.send(JSON.stringify({type:'vision.stop',generation:1}));
+  await waitFor(()=>f.down.some(e=>e.type==='vision.state'&&e.status==='off'));
+  await waitFor(()=>f.down.filter(e=>e.type==='interrupt').length>before,'unplayed camera reply was not revoked');
+  await new Promise(resolve=>setTimeout(resolve,650));
+  const at=f.down.length;f.output(2400,300);await f.flush();
+  assert.equal(f.down.slice(at).some(e=>e.type==='audio'&&e.audio===pcm(2400,50)),false);
+  assert.equal(f.down.slice(at).some(e=>e.type==='audio'&&Buffer.from(e.audio??'','base64').some(value=>value!==0)),false);
+  idleNow=100;
+  const seen=new Set<Wire>();const receipts=setInterval(()=>{for(const p of f.down.filter(e=>e.type==='playback.probe'&&!seen.has(e))){seen.add(p);const state=f.down.findLast(e=>e.type==='audio'||e.type==='interrupt');f.client.send(JSON.stringify({type:'playback.state',probeId:p.id,playbackId:state?.playbackId,running:true,audiblePending:false}));}},15);
+  try{
+   await waitFor(()=>f.sent.some(e=>e.content?.includes('Are you still there?')));
+   const resumedAt=f.down.length;f.output(2200,100);
+   await waitFor(()=>f.down.slice(resumedAt).some(e=>e.type==='audio'&&Buffer.from(e.audio??'','base64').some(value=>value!==0)),'a current presence reply remained suppressed after camera revocation');
+  }finally{clearInterval(receipts);}
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+test('a silent warm-up completion retry keeps the completed warm-up instruction',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true,300,undefined,{topicWarmupRemaining:1});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ try{
+  f.input(1800,3);await f.flush();f.transcript('I played a game today.');
+  await waitFor(()=>f.journal.some(e=>e.name==='voice_response_retry'));
+  await waitFor(()=>f.sent.filter(e=>e.type==='session.commentary.append'&&e.content?.includes('finished the relaxed warm-up')).length===2,'retry lost the current warm-up completion instruction');
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+
+test('fragmented transcript markers do not corrupt a quiet completed answer',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider');
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ try{
+  f.input(100,3);await f.flush();f.transcript('I am');f.transcript('<|en');f.transcript('d|>');f.transcript('feeling happy today');
+  await waitFor(()=>f.transcripts.length===1);
+  assert.equal(f.transcripts[0].text,'I am feeling happy today');
+ }finally{clearInterval(mic);clearInterval(output);await f.close();}
+});
+
+test('late low-energy playback echo cannot be recovered as a fresh learner answer',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider');
+ let mic:ReturnType<typeof setInterval>|undefined;
+ try{
+  f.teacherTranscript('Can you see me now?');f.output(2000,200);
+  await waitFor(()=>f.down.some(e=>e.type==='audio'));
+  f.input(100,3);await f.flush();
+  mic=setInterval(()=>f.input(0),100);
+  await new Promise(resolve=>setTimeout(resolve,900));
+  f.transcript('Can you see me now?');await f.flush();
+  f.output(0,650);await new Promise(resolve=>setTimeout(resolve,1800));
+  assert.equal(f.down.some(e=>e.type==='error'),false);
+  assert.equal(f.transcripts.length,0,'late transcription of the teacher playback became a learner answer');
+ }finally{if(mic)clearInterval(mic);await f.close();}
+});
+
+test('mute then unmute invalidates all earlier quiet input evidence',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,undefined,true);
+ try{
+  f.input(100,3);await f.flush();
+  f.client.send(JSON.stringify({type:'mute',muted:true}));await f.flush();
+  f.client.send(JSON.stringify({type:'mute',muted:false}));await f.flush();
+  f.transcript('Can you see me now?');await f.flush();
+  f.input(0,12);f.output(0,650);await new Promise(resolve=>setTimeout(resolve,650));
+  assert.equal(f.transcripts.length,0,'muted evidence recovered after unmute without fresh speech');
+ }finally{await f.close();}
+});
+
+
+
+test('warm-up silence gives a conversational hint rather than the lesson task',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider',undefined,30,true,undefined,undefined,{topicWarmupRemaining:2});
+ const mic=setInterval(()=>f.input(0),100),output=setInterval(()=>f.output(0),100);
+ const seen=new Set<Wire>();const receipts=setInterval(()=>{for(const p of f.down.filter(e=>e.type==='playback.probe'&&!seen.has(e))){seen.add(p);f.answerProbe(p);}},15);
+ try{
+  f.teacherTranscript('Tell me a little about your day.');f.output(1900,200);
+  await waitFor(()=>f.journal.some(e=>e.name==='silence_prompt'));
+  await waitFor(()=>f.sent.some(e=>e.type==='session.commentary.append'&&e.content?.includes('Stay in the relaxed warm-up')));
+  assert.equal(f.sent.some(e=>e.type==='session.commentary.append'&&e.content?.includes('Current lesson hint:')),false);
+ }finally{clearInterval(mic);clearInterval(output);clearInterval(receipts);await f.close();}
+});
+
+test('a separate quiet repeat after the teacher turn does not inherit its echo reference',async()=>{
+ const f=await fixture(false,undefined,false,'paper-glider');
+ let mic:ReturnType<typeof setInterval>|undefined;
+ try{
+  f.teacherTranscript('Please say lunar soil.');f.output(2000,200);
+  await waitFor(()=>f.down.some(e=>e.type==='audio'));
+  f.input(100,2);await f.flush();
+  mic=setInterval(()=>f.input(0),100);
+  await new Promise(resolve=>setTimeout(resolve,1400));
+  f.input(100,2);await f.flush();f.transcript('Lunar soil.');
+  f.output(0,650);await new Promise(resolve=>setTimeout(resolve,1800));
+  assert.equal(f.down.some(e=>e.type==='error'),false);
+  assert.equal(f.transcripts.length,1,'a separate follow-read inherited the old echo reference');
+ }finally{if(mic)clearInterval(mic);await f.close();}
 });

@@ -869,7 +869,7 @@ test('excess measurement pings consume the existing bounded message allowance',a
   const socket=h.connect();await once(socket,'open');await waitFor(()=>h.downstream.some(event=>event.type==='ready'));
   for(let i=0;i<100;i++)socket.send(JSON.stringify({type:'ping',nonce:`excess_probe_${i}`}));
   await waitFor(()=>h.released===1);
-  assert(h.downstream.some(event=>event.type==='error'&&event.code==='input_rate_limited'));
+  await waitFor(()=>h.downstream.some(event=>event.type==='error'&&event.code==='input_rate_limited'));
  }finally{await h.close();}
 });
 

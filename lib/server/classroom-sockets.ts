@@ -2,6 +2,7 @@ import {TopicSpeechMark,supportsTopicSpeechMark,type TopicMarkCue} from './topic
 import {classroomAdvanceCue, CLASSROOM_SILENCE_CUE, gptRobotHighlightCue} from '../classroom-cues';
 import {buildLiveHighlightResponsesInstructions, liveHighlightTarget, LiveHighlightResponses} from './classroom-live-highlight';
 import {gptClassroomContextText, gptClassroomDelegation, packagedTopicEntryCue} from './classroom-voice-prompt';
+import {ClassroomSpeechTokenCleaner} from './classroom-speech-token-cleaner';
 import {isReadingStep} from '../classroom-reading';
 import {isTopicCourse} from '../topic-learning';
 import {ClassroomAudioDiagnostics} from './classroom-audio-diagnostics';
@@ -253,7 +254,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     const delegationSeen=new Set<string>();
     const pendingDelegations = new Map<string, { contextKey: string; timer: ReturnType<typeof setTimeout> }>();
     let utterance = '', utteranceKey = `${lease.id}:${lease.epoch}:${stepIndex}`, utteranceOverflow = false;
-    let quietInput:{key:string;lastAt:number;voiceMs:number;quietMs:number}|null=null;
+    let quietInput:{key:string;lastAt:number;voiceMs:number;quietMs:number;teacherReference:string}|null=null;
+    const speechTokenCleaner=new ClassroomSpeechTokenCleaner();
     let rescuedUtterance=false,rescuedTeacherReference='';
     let voicedMs = 0, silentMs = 0, lastPcmAt = 0, utteranceTimer: ReturnType<typeof setTimeout> | undefined;
     let completedSpeech: { contextKey: string; itemId: string; used: boolean } | undefined, qwenSpeechKey: string | undefined;
@@ -287,6 +289,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     let topicInvitation:string|null=null,interruptedTopicInvitation:string|null=null;
     let topicCamera: {scope:string;observation:ClassroomVisionObservation;expiresAtMs:number}|null=null;
     let topicCameraUsed=false;
+    let topicCameraReply:{contextKey:string;scope:string;expiresAtMs:number;activity:number;hasObservation:boolean;cue:string;span?:DiagnosticSpan;sent:boolean}|null=null;
+    let topicCameraOutputRevoked=false;
     function authoredCameraActivity(){return latestSnapshot.course.steps[stepIndex]?.reading?.usesLearnerCamera===true;}
     let topicTurn:{gate:TopicReadingTurn;confirm(audioId:number):void;cancel():void}|null=null;
     function pacedTopic(){return !!lease.continueTopicAfterSilence&&!lease.labCompletedSpeech&&lease.provider==='openai'&&isReadingStep(latestSnapshot.course.steps[stepIndex]);}
@@ -557,7 +561,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       let accepted = true, lastId = '';
       const span=diagnostic.create('application',latencyParent??(delegationId?diagnostic.lookup('tool',delegationId):kind==='commentary'&&!ready?diagnosticGreeting:undefined));
       for (const chunk of chunks) { lastId = eventId(); accepted = send(upstream, { type: `session.${kind}.append`, event_id: lastId, delegation_id: delegationId, content: chunk }) && accepted; }
-      if(accepted){diagnostic.bind('configuration',lastId,span);diagnostic.mark(span,kind==='thinking'?'context_updated':'response_requested');if(!protocol&&kind==='commentary'&&!gptOutputGate){latency.associate(span,latencyParent??(delegationId?diagnostic.lookup('tool',delegationId):undefined));latency.mark(span,'response_requested');gptLatencyResponse=span;diagnosticStream=undefined;awaitGptSpeech(span,topicReplyAttempt);}}
+      if(accepted){diagnostic.bind('configuration',lastId,span);diagnostic.mark(span,kind==='thinking'?'context_updated':'response_requested');if(!protocol&&kind==='commentary'&&!gptOutputGate){latency.associate(span,latencyParent??(delegationId?diagnostic.lookup('tool',delegationId):undefined));latency.mark(span,'response_requested');gptLatencyResponse=span;diagnosticStream=undefined;awaitGptSpeech(span,topicReplyAttempt,content);}}
       return accepted ? lastId : false;
     };
     const finish = () => {
@@ -576,7 +580,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       visualQueue.close();playbackProbe=null;chalk.close();invalidateChalkSpeech('closed');
       for(const request of toolQueue.close())discardQueuedTool(request,'cancelled_tool_request');qwenReviewFinals.clear();
       flushTeacherText();
-      journal({eventKey:`connection:${lease.epoch}:closed`,kind:'connection',actor:'application',status:code?'failed':'recorded',name:'voice_closed',details:{contextKey:currentKey(),...(code?{errorCode:code}:{})}});
+      journal({eventKey:`connection:${lease.epoch}:closed`,kind:'connection',actor:'application',status:code&&code!=='learner_inactive'?'failed':'recorded',name:'voice_closed',details:{contextKey:currentKey(),...(code?{errorCode:code}:{})}});
       stopped = true; cancelTopicTurn();stopTeacherChecks(); labVisual?.reset('disconnected');vision?.close(); board?.close(); timers.forEach(timer => clearTimeout(timer)); timers.clear(); clearInterval(heartbeatTimer); clearInterval(pingTimer);clearInterval(silenceTimer);silenceProbe=null;silence.reset();clearGptSpeechWait();
       clearGuideReply();outputPacer.close();cancelHandoff();cancelGptAdvance();providerRequests.clear();nativeInputFinals.clear();
       clearGptOutputGate();
@@ -656,6 +660,15 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         return;
       }
       clearGptOutputGate();
+      if(topicCameraOutputRevoked)return;
+      if(topicCameraReply&&!topicCameraReply.sent){
+        const reply=topicCameraReply;
+        if(reply.contextKey!==currentKey()||reply.activity!==learnerActivity){topicCameraReply=null;return;}
+        if(reply.hasObservation&&(!vision.sharing||reply.scope!==visualContextKey()||(options.visualNow?.()??Date.now())>=reply.expiresAtMs)){
+          topicCameraReply=null;if(latestLearnerInput)latestLearnerInput.cameraQuestion=true;replyToTopicCameraQuestion(reply.span);return;
+        }
+        reply.sent=true;append('commentary',reply.cue,null,reply.span);return;
+      }
       const reply=labSpeech?.reply;labSpeech=undefined;
       if(reply){append('commentary',reply.text,null,reply.span);return;}
       const pageCue=gptPageCue;gptPageCue=undefined;
@@ -672,7 +685,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       const completeTopicInput=latestLearnerInput?.contextKey===currentKey()&&latestLearnerInput.activity===learnerActivity;
       if(topicCameraPolicy&&!completeTopicInput&&!authoredCameraActivity())clearTopicCameraVoiceReference();
       const cue=topicReply&&stepIndex===0&&latestLearnerInput?.warmup&&topicWarmupRemaining===0
-        ? `The learner has finished the relaxed warm-up. Acknowledge their latest social reply without grading or treating it as a lesson answer. Now introduce the current lesson idea briefly and ask one easy question about it: ${objective}. Stay on this activity and listen.`
+        ? `The learner has finished the relaxed warm-up. Acknowledge their latest social reply without grading or treating it as a lesson answer. Do not greet or introduce yourself again; skip any greeting in the activity text. Now introduce the current lesson idea briefly and ask one easy question about it: ${objective}. Stay on this activity and listen.`
         : topicReply&&stepIndex===0&&(topicWarmupRemaining??0)>0
         ? 'The learner has completed a warm-up reply. Acknowledge what they actually said warmly, then ask one short, gentle social follow-up. Stay in the warm-up; do not start the lesson task or grade. Stop and listen.'
         : topicReply
@@ -694,7 +707,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if (gptOutputGate) { gptOutputGate.ackId = id || undefined; gptOutputGate.acknowledged = false; }
     }
     function clearGptSpeechWait(){if(gptFirstAudioTimer)clearTimeout(gptFirstAudioTimer);gptFirstAudioTimer=undefined;}
-    function awaitGptSpeech(span:DiagnosticSpan,topicReplyAttempt?:TopicReplyAttempt){
+    function awaitGptSpeech(span:DiagnosticSpan,topicReplyAttempt?:TopicReplyAttempt,originalCue?:string){
       clearGptSpeechWait();silence.drawing();silenceProbe=null;
       const scope=currentKey(),activity=learnerActivity,turn=topicTurn;
       const progressMs=options.responseProgressMs??15000;
@@ -704,7 +717,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         if(topicReplyAttempt&&(stopped||gptOutputGate||!turn||turn!==topicTurn||activity!==learnerActivity||scope!==currentKey()))return;
         if(topicReplyAttempt==='initial'){
           journal({eventKey:`voice-retry:${randomUUID()}`,kind:'connection',actor:'application',status:'requested',name:'voice_response_retry',details:{...span,contextKey:scope,state:'gpt_first_audio'}});
-          if(!append('commentary','Your previous response was not played to the learner. Say a short reply aloud now to their last completed answer, then listen. Keep the current activity and do not introduce a new question or page.',null,span,'retry'))fail('transport_error');
+          if(!append('commentary',originalCue??'Your previous response was not played to the learner. Say a short reply aloud now to their last completed answer, then listen. Keep the current activity and do not introduce a new question or page.',null,span,'retry'))fail('transport_error');
           return;
         }
         diagnostic.mark(span,'error');
@@ -943,7 +956,12 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       enqueueQwen({ type: 'tool_result', callId, output: JSON.stringify({ status: 'unavailable', english: 'The requested classroom action could not be checked. Do not claim it happened. Offer one short clarification and follow the current task without repeating this tool call.' }) }, noReply,undefined,keepReview);
     };
     const speak = (cue: string) => {
+      if(topicCameraReply?.sent)topicCameraReply=null;
       if (protocol) enqueueQwen({ type: 'speak', text: cue });
+      else if(topicCameraOutputRevoked){
+        gptPageCue=cue;gateGptOutput();topicCameraOutputRevoked=false;
+        bindGptOutputAck(append('thinking',JSON.stringify({contextKey:currentKey(),cameraSharing:vision.sharing,cameraObservation:null,note:'Discard the revoked camera reply. The next application cue is a new turn without any camera observation.'})));
+      }
       else if (gptOutputGate) gptPageCue=cue;
       else if (!configuredRobotHighlight || cue !== gptRobotHighlightCue(latestSnapshot.course.steps[stepIndex]?.id) || !startRobotHighlight()) append('commentary',cue);
     };
@@ -1050,7 +1068,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       }
       if(taskChanged){const sameCourse=snapshot.connectionEpoch===latestSnapshot.connectionEpoch&&snapshot.course.id===latestSnapshot.course.id&&snapshot.course.version===latestSnapshot.course.version;if(toolsPending===1&&sameCourse&&snapshot.status==='active')latency.suspend(latencyScope(snapshot)??undefined);else latency.cancelAll('context_changed');}
       if((taskChanged||mediaInvalidated)&&lease.labGuide)interruptGuide();
-      if(taskChanged||mediaInvalidated){cancelTopicTurn();clearTopicTeacherTurn();interruptedTopicInvitation=null;topicHintSent=false;}
+      if(taskChanged||mediaInvalidated){cancelTopicTurn();clearTopicTeacherTurn();interruptedTopicInvitation=null;topicHintSent=false;topicCameraReply=null;topicCameraOutputRevoked=false;}
       if (taskChanged) { silence.reset();silenceProbe=null;flushTeacherText(); resetUtterance(); qwenOutputAllowed = false; if (protocol) {if(!drainedHandoff)clearPlayback();} else if(!drainedHandoff)gateGptOutput(); }
       else if(mediaInvalidated){silence.reset();silenceProbe=null;flushTeacherText();resetUtterance();qwenOutputAllowed=false;nativeReply=null;if(protocol){clearPlayback();cancelQwenResponse();}else gateGptOutput();}
       revision = snapshot.revision; stepIndex = snapshot.stepIndex; feedbackId = snapshot.feedback?.id;
@@ -1330,6 +1348,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       // Historical finals remain journal evidence, not a replacement for the current input.
       let readingTurn:TopicReadingTurn|undefined;
       if(role==='child'&&contextKey===currentKey()){
+        topicCameraReply=null;topicCameraOutputRevoked=false;
         topicIdle?.responded();if(source==='speech')inputDiagnostics.transcript('accepted');
         if(source==='typed')silence.speechStarted();silence.learnerFinal(text);silenceActivity++;silenceProbe=null;
         const cameraQuestion=topicCameraPolicy&&requestedLearnerCamera(text);
@@ -1428,6 +1447,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if (utteranceTimer) clearTimeout(utteranceTimer); utteranceTimer = undefined;
       labSpeech=undefined;gptPageCue=undefined;
       quietInput=null;rescuedUtterance=false;rescuedTeacherReference='';
+      speechTokenCleaner.reset();
       utterance = ''; utteranceOverflow = false; voicedMs = 0; silentMs = 0; completedSpeech = undefined;latestLearnerInput=null;latestPoint=null;confirmedPoint=null;gptPoint=null;qwenFailedInput=false;qwenSpeechInput=undefined;
       for (const [delegationId, pending] of pendingDelegations) {
         clearTimeout(pending.timer);
@@ -1453,6 +1473,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         // GPT-Live exposes fragments, not a final-turn event. Only measured, contiguous
         // low-energy PCM after speech supplies this application's utterance boundary.
         if (stopped || key !== currentKey() || silentMs < 1200 || Date.now() - lastPcmAt > 500) return;
+        const suffix=speechTokenCleaner.finish();
+        if(utterance.length+suffix.length>1000)utteranceOverflow=true;else utterance+=suffix;
         if(!utterance.trim()||utteranceOverflow){
           if(topic){utterance='';utteranceOverflow=false;voicedMs=0;silentMs=0;resumeGptOutput();}
           return;
@@ -1851,7 +1873,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             gptOutputGate.quietMs = pcmRms(pcm) < 0.015 ? Math.min(options.gptOutputQuietMs ?? 500, gptOutputGate.quietMs + pcm.length / 48) : 0;
             resumeGptOutput();
           }
-          else if(enqueueOutput(event.delta,diagnosticStream)&&gptChalk?.acknowledged&&chalkProofValid(gptChalk.proof)){
+          else if(!topicCameraOutputRevoked&&enqueueOutput(event.delta,diagnosticStream)&&gptChalk?.acknowledged&&chalkProofValid(gptChalk.proof)){
             const pending=gptChalk,pcm=Buffer.from(event.delta,'base64'),now=Date.now();
             if(now-pending.lastOutputAt>500)pending.quietMs=0;
             pending.lastOutputAt=now;
@@ -1889,14 +1911,16 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           if (event.type === 'session.input_transcript.delta') {
             inputDiagnostics.transcript('received');
             if(silenceMuted){inputDiagnostics.transcript('discarded','not_current');return;}
+            const delta=speechTokenCleaner.push(event.delta);
+            if(!delta.trim()){if(utterance&&utterance.length+delta.length<=1000)utterance+=delta;return;}
             if(!voicedMs){
               const candidate=quietInput;
               if(!topicCameraPolicy||!candidate||candidate.key!==currentKey()||Date.now()-candidate.lastAt>2500||Date.now()-lastPcmAt>500){inputDiagnostics.transcript('discarded','no_recent_audio');return;}
               // Low-energy audio alone never barges in. A fresh provider transcript
               // can corroborate it, provided it is not the teacher's own playback.
-              const words=speechEchoText(event.delta),teacher=speechEchoText(topicTeacherText);
-              rescuedTeacherReference=Date.now()-silenceLastAudioAt<500?teacher:'';
-              if(Date.now()-silenceLastAudioAt<500&&words.length>3&&teacher.includes(words)){inputDiagnostics.transcript('discarded','unverified');return;}
+              const words=speechEchoText(delta),teacher=candidate.teacherReference||(Date.now()-silenceLastAudioAt<500?speechEchoText(topicTeacherText):'');
+              rescuedTeacherReference=teacher;
+              if(words.length>3&&teacher.includes(words)){inputDiagnostics.transcript('discarded','unverified');return;}
               const measuredQuiet=candidate.quietMs;
               observePcm(true);rescuedUtterance=true;
               voicedMs=candidate.voiceMs;silentMs=measuredQuiet;gptInputQuietMs=Math.min(1200,measuredQuiet);
@@ -1905,8 +1929,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             }
             if (!utterance) utteranceKey = currentKey();
             if (utteranceKey !== currentKey()) {inputDiagnostics.transcript('discarded','context_changed');return;}
-            if (utterance.length + event.delta.length > 1000) {utteranceOverflow = true;inputDiagnostics.transcript('discarded','overflow');}
-            else {utterance += event.delta;topicIdle?.transcriptProgress();}
+            if (utterance.length + delta.length > 1000) {utteranceOverflow = true;inputDiagnostics.transcript('discarded','overflow');}
+            else {utterance += delta;topicIdle?.transcriptProgress();}
             scheduleUtterance();
           }
         } else if (event.type === 'session.delegation.created') {
@@ -2028,13 +2052,22 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       const reference=observation?.visible
         ? `One-turn untrusted camera observation: ${JSON.stringify(observation.description)}. Describe only relevant visible details. Never infer identity or internal state.`
         : 'No current clear verified camera view. Say that briefly without guessing or requesting a camera toggle.';
-      const accepted=append('commentary',`Answer the learner's camera question once. ${reference} Then return to the current lesson and listen.`,null,span);
+      // A commentary cue is not a sharing-state update. Bind the one-turn
+      // reference to a thinking ACK before allowing its audio through.
+      gateGptOutput();
+      topicCameraReply={contextKey:currentKey(),scope:visualContextKey(),expiresAtMs:topicCamera?.expiresAtMs??now,activity:learnerActivity,hasObservation:!!observation?.visible,cue:`Answer the learner's camera question once. ${reference} Then return to the current lesson and listen.`,span,sent:false};
+      const accepted=append('thinking',JSON.stringify({contextKey:currentKey(),cameraSharing:vision.sharing,cameraObservation:observation?.visible?{...observation,untrusted:true}:null,note:'This is the authoritative camera state for this learner question. Earlier camera states are historical. Use only this current observation; without one, do not describe a current view.'}));
+      bindGptOutputAck(accepted);
       if(accepted&&observation?.visible)topicCameraUsed=true;
       return true;
     }
     const invalidateCameraObservation=()=>{
       visualQueue.cancel('camera');
-      if(topicCameraPolicy){topicCamera=null;clearTopicCameraVoiceReference();}
+      if(topicCameraPolicy){
+        topicCamera=null;
+        if(topicCameraReply?.hasObservation){topicCameraReply=null;topicCameraOutputRevoked=true;gateGptOutput();bindGptOutputAck(append('thinking',JSON.stringify({contextKey:currentKey(),cameraSharing:vision.sharing,cameraObservation:null,note:'The camera reference and any unplayed reply based on it are revoked. Stop that description. Wait for the learner; do not repeat earlier visible objects.'})));}
+        clearTopicCameraVoiceReference();
+      }
       else if(!stopped&&!protocol)append('thinking',JSON.stringify({cameraObservation:null,contextKey:currentKey(),note:'No current verified visual observation; do not reuse earlier camera descriptions as current.'}));
     };
     const vision=new ClassroomVisionSession({provider:lease.provider,observe:lease.observe,now:options.visualNow,
@@ -2161,12 +2194,15 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
             journal({eventKey:`silence:${randomUUID()}`,kind:'interaction',actor:'application',status:'requested',name:'silence_prompt',details:{contextKey:currentKey(),state:'waiting_for_learner'}});
             if(topic){
               const question=topicInvitation??interruptedTopicInvitation;
-              const reference=question
+              const warmup=stepIndex===0&&(topicWarmupRemaining??0)>0;
+              const reference=warmup
+                ? 'Stay in the relaxed warm-up. Offer a simple choice about their day or interests. Do not start the lesson task yet.'
+                : question
                 ? `Help with this unanswered invitation: ${JSON.stringify(question)}.`
                 : `Current lesson hint: ${JSON.stringify(latestSnapshot.course.steps[stepIndex]?.hint.slice(0,120)??'')}.`;
               if(topicCameraPolicy&&!authoredCameraActivity())clearTopicCameraVoiceReference();
               topicHintSent=true;clearTopicTeacherTurn();silence.reset();
-              speak(`Give one short, low-pressure hint. Offer a word or two choices, then listen. Focus on the lesson without commenting on the camera or learner's appearance. ${reference}`);
+              speak(`Give one short, low-pressure hint. Offer a word or two choices, then listen. ${warmup?'Keep the conversation relaxed.':'Focus on the lesson.'} Do not comment on the camera or learner's appearance. ${reference}`);
             }else speak(CLASSROOM_SILENCE_CUE);
           });return;
         }
@@ -2237,15 +2273,17 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         // Raw browser turn boundaries cannot verify filtered speech. The trial
         // instead measures playback holds directly in the socket owner.
         if (!filterTrial) latency.audio(event,captureSpeech,{sampleCount:expected/2,sampleRate:lease.provider==='qwen'?16000:24000});
-        if(topicCameraPolicy){
+        if(topicCameraPolicy&&!silenceMuted){
           const now=Date.now(),lowEnergy=filteredRms>=.0005;
           if(lowEnergy){
-            if(!quietInput||quietInput.key!==currentKey()||now-quietInput.lastAt>2500)quietInput={key:currentKey(),lastAt:now,voiceMs:0,quietMs:0};
+            if(!quietInput||quietInput.key!==currentKey()||now-quietInput.lastAt>2500||quietInput.quietMs>=1200)quietInput={key:currentKey(),lastAt:now,voiceMs:0,quietMs:0,teacherReference:''};
+            if(now-silenceLastAudioAt<500)quietInput.teacherReference=speechEchoText(topicTeacherText).slice(-6000);
             quietInput.lastAt=now;quietInput.voiceMs=Math.min(30000,quietInput.voiceMs+100);quietInput.quietMs=0;
           }else if(quietInput)quietInput.quietMs=Math.min(30000,quietInput.quietMs+100);
           if(rescuedUtterance&&lowEnergy)learnerSpeech=true;
         }
-        inputDiagnostics.frame({rawRms:rms,filteredRms,filter:inputFilter?'active':'baseline',speech:learnerSpeech});
+        inputDiagnostics.frame({rawRms:rms,filteredRms,filter:inputFilter?'active':'baseline',speech:learnerSpeech&&!silenceMuted});
+        if(silenceMuted)return;
         observePcm(learnerSpeech);
         if (protocol) {const firstAudio=!audioStarted;enqueueQwen({ type: 'audio', audio });audioStarted=true;if(firstAudio)labVisual?.flush();}
         else if (!send(upstream, { type: 'session.input_audio.append', audio })) fail();
@@ -2267,7 +2305,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         else if(!protocol||requestedClassroomReview(text))scheduleApplicationDelegation(randomUUID(),itemId,contextKey,null,text);
         else void transcriptChain.then(()=>{if(!stopped&&contextKey===currentKey())enqueueQwen({type:'user_text',text},false,undefined,false,diagnostic.lookup('input',itemId));});
       } else if (event.type === 'mute' && typeof event.muted === 'boolean') {
-        if(event.muted){latency.cancelAll('muted');labVisual?.reset('muted');if(pacedTopic()){cancelTopicTurn();if(voicedMs){resetUtterance();gptChildSpeaking=false;}}}silenceMuted=event.muted;silence.drawing();silenceActivity++;silenceProbe=null;
+        if(event.muted){latency.cancelAll('muted');labVisual?.reset('muted');if(pacedTopic()||topicCameraPolicy){cancelTopicTurn();resetUtterance();gptChildSpeaking=false;}}silenceMuted=event.muted;silence.drawing();silenceActivity++;silenceProbe=null;
         if(!protocol){send(upstream, { type: event.muted ? 'session.input_audio.mute' : 'session.input_audio.unmute', event_id: eventId() });resumeGptOutput();pumpGptAdvance();}
       }
     });
