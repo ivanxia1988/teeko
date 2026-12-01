@@ -2,6 +2,8 @@
 
 Teeko 是一个面向 8–13 岁孩子的 AI 英语陪学工具。孩子选一个感兴趣的主题，用语音跟老师学。老师按当前页的教案讲解、提出问题，并在支持的课堂里标注教材。
 
+首页直接进入主题列表。公开教材可以先看，开课时用已有账号登录，或验证邮箱后注册。旧登录链接进入主题登录页，注册无需邀请码，找回密码继续使用邮箱验证码。
+
 ## 制作教材
 
 从[教材制作手册](courses/AUTHORING.md)开始。课程作者把教材包提交到 `courses/topics/<course-id>/<version>/`。PR 合并并随当前版本部署后，应用自动读取目录、课件和教案。可以参考[鲸鱼课发布包](courses/topics/whale-snot-drones/1/course.json)，或先在 `courses/drafts/` 试做[两页纸飞机样例](courses/drafts/paper-glider/1/course.json)。

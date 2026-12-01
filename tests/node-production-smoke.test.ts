@@ -7,9 +7,20 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {topicCatalogResponseSchema} from '../lib/topic-learning';
+import nextConfig from '../next.config';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const runner = fileURLToPath(new URL('../scripts/run-node-framework.mjs', import.meta.url));
+const publicRedirects = [
+  { source: '/', destination: '/topics', permanent: false },
+  { source: '/login', destination: '/topics/login', permanent: false },
+  { source: '/courses', destination: '/topics', permanent: false },
+  { source: '/onboarding', destination: '/topics', permanent: false },
+];
+
+test('public student entry points route to topic learning with reversible redirects', async () => {
+  assert.deepEqual(await nextConfig.redirects?.(), publicRedirects);
+});
 
 async function availablePort() {
   const server = createServer();
@@ -60,16 +71,23 @@ test('Node production serves local HTTP and rejects anonymous or forged Sites id
   const network = await fetch(`${origin}/api/network-check`);
   assert.equal(network.status, 200);
   assert.deepEqual(await network.json(), { ok: true, kind: 'littleleaf-network-probe' });
-  const page = await fetch(`${origin}/`);
-  assert.equal(page.status, 200);
-  const landing = await page.text();
-  assert.match(landing, /陪孩子学英语时/);
-  assert.doesNotMatch(landing, /tp-review-bar|tp-review-footer|原型示例邀请码/);
-  const login = await fetch(`${origin}/login`);
+  for (const {source, destination} of publicRedirects) {
+    const response = await fetch(`${origin}${source}`, {redirect: 'manual'});
+    assert.equal(response.status, 307, `Expected redirect for ${source}`);
+    assert.equal(new URL(response.headers.get('location')!, origin).pathname, destination);
+  }
+  for (const intent of ['register', 'recover']) {
+    const response = await fetch(`${origin}/login?intent=${intent}`, {redirect: 'manual'});
+    assert.equal(response.status, 307);
+    assert.equal(new URL(response.headers.get('location')!, origin).pathname, '/topics/login');
+    assert.equal(new URL(response.headers.get('location')!, origin).searchParams.get('intent'), intent);
+  }
+  const login = await fetch(`${origin}/topics/login?intent=register`);
   assert.equal(login.status, 200);
   const loginPage = await login.text();
   assert.match(loginPage, /邮箱/);
-  assert.doesNotMatch(loginPage, /tp-review-bar|tp-review-footer|演示验证码/);
+  assert.match(loginPage, /获取验证码/);
+  assert.doesNotMatch(loginPage, /tp-review-bar|tp-review-footer|演示验证码|填写邀请码/);
   for (const path of ['/topics', '/topics/topic-robot', '/course-assets/robot-reading-read.svg']) {
     const response = await fetch(`${origin}${path}`);
     assert.equal(response.status, 200, `Unable to load ${path}`);
@@ -112,5 +130,5 @@ test('Node production serves local HTTP and rejects anonymous or forged Sites id
   released.listen(port, '127.0.0.1');
   await once(released, 'listening');
   await new Promise<void>((resolve, reject) => released.close(error => error ? reject(error) : resolve()));
-  t.diagnostic(`HTTP 200: /, /login, /api/network-check, /api/status; HTTP 404: /prototype, /preview, /legacy-classroom; HTTP 401: anonymous and forged Sites /api/teacher; port ${port} released and rebound after shutdown.`);
+  t.diagnostic(`Public student redirects: 307; topics, topic login, and network/status APIs: 200; development-only routes: 404; anonymous and forged Sites teacher requests: 401; port ${port} released and reused.`);
 });
