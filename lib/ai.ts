@@ -1,9 +1,10 @@
 import { readRuntimeEnv } from "./server/runtime-env";
 import { getChatGPTUser } from "../app/chatgpt-auth";
 import { ApiError } from "./http";
+import { DEFAULT_GPT_LIVE_MODEL } from "./live-model";
 export { ApiError, readJson } from "./http";
 export function aiConfig() {
-  return { key: readRuntimeEnv("OPENAI_API_KEY"), model: readRuntimeEnv("OPENAI_MODEL") || "gpt-6-astra", transcribe: readRuntimeEnv("OPENAI_TRANSCRIBE_MODEL") || "gpt-transcribe", childDataReady: readRuntimeEnv("OPENAI_CHILD_DATA_READY") === "true", liveModel: readRuntimeEnv("OPENAI_LIVE_MODEL") || "gpt-live-1", liveVoice: readRuntimeEnv("OPENAI_LIVE_VOICE") || "gleam", liveBackend: readRuntimeEnv("OPENAI_LIVE_BACKEND_MODEL") || "gpt-6-luna" };
+  return { key: readRuntimeEnv("OPENAI_API_KEY"), model: readRuntimeEnv("OPENAI_MODEL") || "gpt-6-astra", transcribe: readRuntimeEnv("OPENAI_TRANSCRIBE_MODEL") || "gpt-transcribe", childDataReady: readRuntimeEnv("OPENAI_CHILD_DATA_READY") === "true", liveModel: readRuntimeEnv("OPENAI_LIVE_MODEL") || DEFAULT_GPT_LIVE_MODEL, liveVoice: readRuntimeEnv("OPENAI_LIVE_VOICE") || "gleam", liveBackend: readRuntimeEnv("OPENAI_LIVE_BACKEND_MODEL") || "gpt-6-luna" };
 }
 export async function authorize(request: Request, options: { requireChildData?: boolean; requireOpenAIKey?: boolean } = {}) {
   const origin = request.headers.get("origin");

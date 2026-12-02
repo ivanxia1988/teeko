@@ -2,7 +2,7 @@
 OPENAI_API_KEY=
 OPENAI_MODEL=gpt-6-astra
 OPENAI_TRANSCRIBE_MODEL=gpt-transcribe
-OPENAI_LIVE_MODEL=gpt-live-1
+OPENAI_LIVE_MODEL=gpt-live-1.1
 OPENAI_LIVE_VOICE=gleam
 OPENAI_LIVE_BACKEND_MODEL=gpt-6-luna
 # Optional camera observer for GPT Live only (not sent to the Live model itself).

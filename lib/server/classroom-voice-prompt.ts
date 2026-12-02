@@ -3,6 +3,7 @@ import type {ClassroomSnapshot} from '../classroom-contract';
 import {classroomInitialCue, GPT_ROBOT_HIGHLIGHT_MODEL, GPT_ROBOT_HIGHLIGHT_POLICY, gptRobotHighlightCue} from '../classroom-cues';
 import {classroomReadingReference, nextTeachingPageStep} from '../classroom-reading';
 import {spokenUpdate} from '../live-agent';
+import {DEFAULT_GPT_LIVE_MODEL, LEGACY_GPT_LIVE_MODEL} from '../live-model';
 import type {FrozenTeacherConfig} from '../teacher-agent';
 import {buildTeacherInstructions, readTeachingState, topicWarmupRemaining, type TeacherTeachingState} from '../teacher-instructions';
 import {liveHighlightDelegation} from './classroom-live-highlight';
@@ -55,7 +56,7 @@ export function packagedTopicEntryCue(snapshot: ClassroomSnapshot, opening = fal
 
 export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: string, teacher: FrozenTeacherConfig | null, state?: TeacherTeachingState) {
   const step = snapshot.course.steps[snapshot.stepIndex];
-  const robotTools = snapshot.preferences.provider === 'openai' && model === 'gpt-live-1' &&
+  const robotTools = snapshot.preferences.provider === 'openai' && [DEFAULT_GPT_LIVE_MODEL, LEGACY_GPT_LIVE_MODEL].includes(model) &&
     snapshot.course.id === 'topic-robot' && snapshot.course.version === '1';
   const instructions = buildTeacherInstructions(snapshot, teacher, state);
   const navigation = topicPageGuidance(snapshot);

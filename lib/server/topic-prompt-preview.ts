@@ -2,6 +2,7 @@ import type {ClassroomPreferences, ClassroomSnapshot, PublishedCourse} from '../
 import {classroomAdvanceCue, CLASSROOM_SILENCE_CUE, gptRobotHighlightCue} from '../classroom-cues';
 import {sanitizeClassroomJournalText} from '../classroom-journal';
 import {spokenUpdate} from '../live-agent';
+import {DEFAULT_GPT_LIVE_MODEL} from '../live-model';
 import type {FrozenTeacherConfig} from '../teacher-agent';
 import {buildTeacherGuidance, readTeachingState} from '../teacher-instructions';
 import {isTopicCourse, topicIdSchema} from '../topic-learning';
@@ -30,7 +31,7 @@ export async function loadTopicPromptPreview(
   const {course} = published;
   const release = published.teacher;
   const teacher = release && {...release, systemPrompt: sanitizeClassroomJournalText(release.systemPrompt, 8000)};
-  const voiceModel = release ? release.routes.openai?.realtime.model : published.defaultVoiceModel || 'gpt-live-1';
+  const voiceModel = release ? release.routes.openai?.realtime.model : published.defaultVoiceModel || DEFAULT_GPT_LIVE_MODEL;
   const duration = course.sessionLimitSeconds ?? course.durationMinutes * 60;
   const sample: ClassroomSnapshot = {
     id: '00000000-0000-4000-8000-000000000001', course,

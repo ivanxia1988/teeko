@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {DEFAULT_GPT_LIVE_MODEL} from './live-model';
 
 export const teacherProviderSchema=z.enum(['qwen','openai','grok']);
 export const teacherModelInputSchema=z.object({
@@ -48,7 +49,7 @@ export const DEFAULT_TEACHER_SYSTEM_PROMPT=`你是 Teeko，一位有耐心、认
 const ids={qwenLive:'20000000-0000-4000-8000-000000000001',openaiLive:'20000000-0000-4000-8000-000000000002',qwenReasoning:'20000000-0000-4000-8000-000000000003',openaiReasoning:'20000000-0000-4000-8000-000000000004',openaiVision:'20000000-0000-4000-8000-000000000005',grokLive:'20000000-0000-4000-8000-000000000006'};
 export const DEFAULT_TEACHER_MODELS:{id:string;input:TeacherModelInput}[]=[
  {id:ids.qwenLive,input:{name:'通义实时课堂',provider:'qwen',purpose:'realtime',model:'qwen3.8-omni-flash-realtime',enabled:true}},
- {id:ids.openaiLive,input:{name:'GPT Live 实时课堂',provider:'openai',purpose:'realtime',model:'gpt-live-1',enabled:true}},
+ {id:ids.openaiLive,input:{name:'GPT Live 实时课堂',provider:'openai',purpose:'realtime',model:DEFAULT_GPT_LIVE_MODEL,enabled:true}},
  {id:ids.qwenReasoning,input:{name:'通义教学判断',provider:'qwen',purpose:'reasoning',model:'qwen-plus',enabled:true}},
  {id:ids.openaiReasoning,input:{name:'OpenAI 教学判断',provider:'openai',purpose:'reasoning',model:'gpt-4.1-mini',enabled:true}},
  {id:ids.openaiVision,input:{name:'OpenAI 视觉观察',provider:'openai',purpose:'vision',model:'gpt-4.1-mini',enabled:true}},

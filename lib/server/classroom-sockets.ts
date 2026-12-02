@@ -4,6 +4,7 @@ import {buildLiveHighlightResponsesInstructions, liveHighlightTarget, LiveHighli
 import {gptClassroomContextText, gptClassroomDelegation, packagedTopicEntryCue} from './classroom-voice-prompt';
 import {ClassroomSpeechTokenCleaner} from './classroom-speech-token-cleaner';
 import {isReadingStep} from '../classroom-reading';
+import {DEFAULT_GPT_LIVE_MODEL} from '../live-model';
 import {isTopicCourse} from '../topic-learning';
 import {ClassroomAudioDiagnostics} from './classroom-audio-diagnostics';
 import {ClassroomSilencePrompt} from './classroom-silence';
@@ -128,7 +129,7 @@ export function configFromEnvironment(provider: VoiceLease['provider']): Classro
   if(provider==='grok')return{key:env('XAI_API_KEY'),model:'grok-voice-3.0',voice:env('GROK_REALTIME_VOICE')||'eve'};
   return provider === 'qwen'
     ? { key: env('DASHSCOPE_API_KEY'), model: env('QWEN_REALTIME_MODEL') || 'qwen3.8-omni-flash-realtime', voice: env('QWEN_REALTIME_VOICE') || 'Tina', workspaceId: env('DASHSCOPE_WORKSPACE_ID'), region: env('DASHSCOPE_REGION') || 'cn-beijing' }
-    : { key: env('OPENAI_API_KEY'), model: env('OPENAI_LIVE_MODEL') || 'gpt-live-1', voice: env('OPENAI_LIVE_VOICE') || 'gleam', childDataReady: env('OPENAI_CHILD_DATA_READY') === 'true' };
+    : { key: env('OPENAI_API_KEY'), model: env('OPENAI_LIVE_MODEL') || DEFAULT_GPT_LIVE_MODEL, voice: env('OPENAI_LIVE_VOICE') || 'gleam', childDataReady: env('OPENAI_CHILD_DATA_READY') === 'true' };
 }
 function sessionCookie(header: string | undefined,name:'teeko_session'|'teeko_lab') {
   const values = (header ?? '').split(';').map(value => value.trim()).filter(value => value.startsWith(`${name}=`));
