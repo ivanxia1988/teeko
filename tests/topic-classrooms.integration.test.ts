@@ -175,12 +175,14 @@ test('published topic courses are isolated and each new session starts from its 
 test('a packaged topic is discoverable, opens its bundled version, and saves topic history',{skip:!database},async t=>{
  const {pool,owner}=await fixture(t);
  const content=await loadTopicContent(fileURLToPath(new URL('../courses/topics',import.meta.url)));
- const course=content.courses.findLast(item=>item.id==='whale-snot-drones');
- assert(course);
- await publishTrialCourses(pool,content.courses);
+ const bundled=content.courses.findLast(item=>item.id==='whale-snot-drones');
+ assert(bundled);
+ const cover={image:`/course-assets/${bundled.id}/${bundled.version}/cover.webp`,width:1536,height:1024};
+ const course={...bundled,cover};
+ await publishTrialCourses(pool,content.courses.map(item=>item===bundled?course:item));
  const version='database-only-test';
  await pool.query("INSERT INTO teeko_courses(id,version,manifest,checksum,published_at) VALUES($1,$2,$3,$4,now()+interval '1 day')",[
-  course.id,version,JSON.stringify({...course,version}),'synthetic-unbundled-version',
+  course.id,version,JSON.stringify({...course,version,cover:{...cover,image:`/course-assets/${course.id}/${version}/cover.webp`}}),'synthetic-unbundled-version',
  ]);
  const service=new ClassroomService(pool,{
   topicCards:[...TOPIC_CATALOG,...content.cards],
@@ -203,6 +205,7 @@ test('a packaged topic is discoverable, opens its bundled version, and saves top
 
  const history=topicHistoryResponseSchema.parse({ok:true,...await service.topicHistory(owner)});
  assert.deepEqual(history.records.map(record=>[record.id,record.courseId,record.courseTitle]),[[first.id,course.id,course.title]]);
+ assert.equal(history.records[0].coverImage,cover.image);
  assert.equal((await service.courses(owner)).recentClassrooms.length,0);
  const reopened=await service.create(owner,course.id);
  assert.equal(reopened.stepIndex,0);

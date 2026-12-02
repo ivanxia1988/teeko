@@ -85,6 +85,24 @@ test('a live publication replaces the bundled card in the catalog and adds new c
   assert.equal(bundled.cards[0].title, 'Paper glider 1');
 });
 
+test('a versioned cover supplies the catalog and preview while preserving the teaching page', async t => {
+  const { root, drafts } = await fixture(t);
+  await coursePackage(root, 'paper-glider', '1');
+  const cover = { image: '/course-assets/paper-glider/2/cover.webp', width: 300, height: 200 };
+  const folder = await coursePackage(drafts, 'paper-glider', '2', course => { course.cover = cover; });
+  const { default: sharp } = await import('sharp');
+  await sharp({create: {width: cover.width, height: cover.height, channels: 3, background: '#d7ebe8'}})
+    .webp().toFile(join(folder, 'assets', 'cover.webp'));
+  const bundled = await loadTopicContent(root);
+  const {courses: [published], cards: [bundledCoverCard]} = await loadTopicContent(drafts);
+  const [card] = mergePublishedTopicCards(bundled.cards, [published]);
+  assert.equal(card.coverImage, cover.image);
+  assert.deepEqual(card.preview, { ...cover, passage: published.steps[0].reading?.passage ?? published.steps[0].english });
+  assert.equal(bundledCoverCard.coverImage, cover.image);
+  assert.equal(published.pages[0].image, '/course-assets/paper-glider/2/look-at-the-glider.svg');
+  assert.equal(bundled.cards[0].coverImage, bundled.courses[0].pages[0].image);
+});
+
 test('rejects active or external SVG features inside a published package', async t => {
   const { root } = await fixture(t);
   const folder = await coursePackage(root, 'paper-glider', '1');

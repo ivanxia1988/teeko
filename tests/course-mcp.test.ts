@@ -15,7 +15,7 @@ const summary: CourseImportSummary = {
 const packageInput = { course: { id: summary.courseId, version: '2' }, authorNotes: 'source and asset credit', assets: { 'page-one.svg': '<svg/>' } };
 
 type ToolReply = { structuredContent: Record<string, unknown>; content: { text: string }[]; isError: boolean };
-type ListedTool = { name: string; inputSchema: { required: string[] } };
+type ListedTool = { name: string; inputSchema: { required: string[]; properties: Record<string, { description?: string }> } };
 async function readReply<T>(response: Response) {
   return await response.json() as { id: number; result: T };
 }
@@ -66,6 +66,7 @@ test('negotiates JSON Streamable HTTP, accepts initialized, and discovers exactl
   const tools = (await readReply<{ tools: ListedTool[] }>(response)).result.tools;
   assert.deepEqual(tools.map(tool => tool.name), ['upload_course_package', 'publish_course']);
   assert.deepEqual(tools[0].inputSchema.required, ['course', 'authorNotes', 'assets']);
+  assert.match(tools[0].inputSchema.properties.course.description ?? '', /cover.*WebP/);
   assert.deepEqual(tools[1].inputSchema.required, ['importId']);
   assert.equal((await handle(new Request(`${origin}/api/mcp/courses`, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' } }))).status, 405);
   assert.deepEqual(calls, []);
@@ -73,7 +74,15 @@ test('negotiates JSON Streamable HTTP, accepts initialized, and discovers exactl
 
 test('stages the package and publishes the exact returned import with a public course URL', async () => {
   const { post, calls } = fixture();
-  const upload = await post(rpc('tools/call', { name: 'upload_course_package', arguments: packageInput }, 2));
+  const withCover = {
+    ...packageInput,
+    course: {
+      ...packageInput.course,
+      cover: { image: '/course-assets/whale-snot-drones/2/cover.webp', width: 1536, height: 1024 },
+    },
+    assets: { ...packageInput.assets, 'cover.webp': 'Y292ZXI=' },
+  };
+  const upload = await post(rpc('tools/call', { name: 'upload_course_package', arguments: withCover }, 2));
   const staged = (await readReply<ToolReply>(upload)).result;
   assert.equal(staged.structuredContent.importId, importId);
   assert.equal(staged.structuredContent.state, 'draft');
@@ -86,7 +95,7 @@ test('stages the package and publishes the exact returned import with a public c
   assert.equal(body.result.structuredContent.isCurrent, true);
   assert.equal(body.result.structuredContent.url, `${origin}/topics/whale-snot-drones`);
   assert.deepEqual(JSON.parse(body.result.content[0].text), body.result.structuredContent);
-  assert.deepEqual(calls, [['stage', packageInput, 'mcp:grok'], ['publish', importId, 'mcp:grok']]);
+  assert.deepEqual(calls, [['stage', withCover, 'mcp:grok'], ['publish', importId, 'mcp:grok']]);
 });
 
 test('rejects missing, wrong and unconfigured credentials, and rejects invalid browser origins before reading any tools', async () => {

@@ -9,6 +9,7 @@ Grok 把一份素材加工成课程包，通过 Teeko 教材 MCP 上传、校验
   course.json
   AUTHOR-NOTES.md
   assets/
+    cover.webp
     page-one.svg
     page-two.svg
 ```
@@ -19,6 +20,24 @@ Grok 把一份素材加工成课程包，通过 Teeko 教材 MCP 上传、校验
 - `assets/` 放原创或已取得再分发权限的素材。每页交付静态 SVG、PNG、WebP 或 JPEG，尺寸与 `width`、`height` 一致。SVG 使用本地绘制元素和文字。课程图片的应用路径写成 `/course-assets/<course-id>/<version>/<文件名>`，应用从课程包提供这一地址的素材。
 - `course-id`、页面 ID、元素 ID、环节 ID 用小写英文、数字和连字符。版本从字符串 `"1"` 开始。已发布的内容需要修改时，建立并提交新版本，旧版本的素材随历史课堂保留。
 - 仓库的 `courses/drafts/` 存放可以用于预审的本地样例。`courses/topics/` 中是随旧应用打包的课程版本。
+
+### 主题封面
+
+为新课单独制作一张 3:2 横版静态 WebP，推荐 1536×1024。画面用一个明确的主体表现课程里的真实事物或场景，四周留出空间，低分辨率缩略图也能读懂。画面内留干净，标题、Logo、角标由应用呈现。在 `AUTHOR-NOTES.md` 记录封面的制作方式或素材授权。
+
+把图片放在 `assets/cover.webp`，并在 `course.json` 顶层填写 `cover`。例如下方路径用于 `paper-glider` 的第 2 版。实际路径中的课程 ID 和版本，以及宽高，都要与提交值一致。
+
+```json
+{
+  "cover": {
+    "image": "/course-assets/paper-glider/2/cover.webp",
+    "width": 1536,
+    "height": 1024
+  }
+}
+```
+
+封面随课包一起上传、校验和发布，供主题列表、详情和学习记录显示。课堂继续使用 `pages` 中的课件。已有课包可以省略 `cover`。
 
 ## 2. 给老师一张元素地图
 

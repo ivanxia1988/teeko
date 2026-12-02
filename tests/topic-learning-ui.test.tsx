@@ -301,6 +301,15 @@ test('personal history is paginated from saved records and links to the same ses
   assert(calls.every(call => call.method === 'GET'));
 });
 
+test('history displays the independent cover saved with the classroom version', async () => {
+  const original = handler;
+  const record = { ...historyRecord, courseId: 'whale-snot-drones', courseTitle: '无人机收集鲸鱼鼻涕', coverImage: '/course-assets/whale-snot-drones/2/cover.webp' };
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [record] }) : original(call);
+  render(<TopicProfile/>);
+  const link = await screen.findByRole('link', { name: /无人机收集鲸鱼鼻涕/ });
+  assert.equal(link.querySelector('img')?.getAttribute('src'), record.coverImage);
+});
+
 test('history empty state contains no demo progress or invented advice and account expiry returns to the personal area', async () => {
   const original = handler, paths: string[] = [];
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : original(call);

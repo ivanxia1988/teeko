@@ -15,9 +15,9 @@ const tools = [
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['course', 'authorNotes', 'assets'],
       properties: {
-        course: { type: 'object', description: 'The parsed course.json. Page images use /course-assets/<course-id>/<version>/<file-name>.' },
+        course: { type: 'object', description: 'The parsed course.json. An optional cover object with image, width and height specifies a 3:2 WebP (recommended 1536×1024). Page and cover image paths use /course-assets/<course-id>/<version>/<file-name>.' },
         authorNotes: { type: 'string', description: 'The contents of AUTHOR-NOTES.md, including editorial sources and asset provenance.' },
-        assets: { type: 'object', description: 'Map each file name to its content. Use raw UTF-8 SVG text, or base64 for PNG, JPEG and WebP.', additionalProperties: { type: 'string' } },
+        assets: { type: 'object', description: 'Map each referenced file name to its content, including the optional cover. Use raw UTF-8 SVG text, or base64 for PNG, JPEG and WebP.', additionalProperties: { type: 'string' } },
       },
     },
   },

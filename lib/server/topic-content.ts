@@ -3,7 +3,7 @@ import { lstat, open, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { PublishedCourse } from '../classroom-contract';
 import { TOPIC_CATALOG, type TopicCard } from '../topic-learning';
-import { courseAssetPattern, courseIdPattern, courseVersionPattern, readCourseAsset, readCoursePackage, type CourseAsset } from './course-package';
+import { courseAssetPaths, courseAssetPattern, courseIdPattern, courseVersionPattern, readCourseAsset, readCoursePackage, type CourseAsset } from './course-package';
 
 type BundledCourse = PublishedCourse & { topic: NonNullable<PublishedCourse['topic']> };
 type TopicContent = { courses: BundledCourse[]; cards: TopicCard[] };
@@ -21,12 +21,13 @@ function topicCard(course: BundledCourse): TopicCard {
   const { category, difficulty } = course.topic;
   const { image, width, height, id: firstPageId } = course.pages[0];
   const firstStep = course.steps.find(step => step.pageId === firstPageId) ?? course.steps[0];
+  const artwork = course.cover ?? { image, width, height };
   return {
     id, title, subtitle, description, durationMinutes, words, objectives, category, difficulty,
     categoryLabel: category === 'science' ? '科技' : '生活',
     difficultyLabel: difficulty === 'intermediate' ? '进阶表达' : '基础开口',
-    coverImage: image,
-    preview: { image, width, height, passage: firstStep.reading?.passage ?? firstStep.english },
+    coverImage: artwork.image,
+    preview: { ...artwork, passage: firstStep.reading?.passage ?? firstStep.english },
     source: reading ? { title: reading.sourceTitle, url: reading.sourceUrl } : null,
   };
 }
@@ -88,7 +89,7 @@ export async function readBundledTopicAsset(id: string, version: string, name: s
   if (!courseIdPattern.test(id) || !courseVersionPattern.test(version) || !courseAssetPattern.test(name)) return null;
   const course = (await bundledTopicContent()).courses.find(candidate => candidate.id === id && candidate.version === version);
   const assetPath = '/course-assets/' + id + '/' + version + '/' + name;
-  if (!course?.pages.some(page => page.image === assetPath)) return null;
+  if (!course || !courseAssetPaths(course).includes(assetPath)) return null;
   const folder = join(bundledRoot, id, version, 'assets');
   if (!(await lstat(folder).catch(() => null))?.isDirectory()) return null;
   return readCourseAsset(join(folder, name));
@@ -111,9 +112,8 @@ export async function readBundledTopicMaterial(id: string, version?: string) {
     await notes.close();
   }
   const assets = new Map<string, CourseAsset>();
-  for (const page of course.pages) {
-    const name = page.image.split('/').at(-1)!;
-    if (assets.has(name)) continue;
+  for (const image of courseAssetPaths(course)) {
+    const name = image.split('/').at(-1)!;
     const asset = await readBundledTopicAsset(course.id, course.version, name);
     if (!asset) throw new Error('Bundled course image is unavailable.');
     assets.set(name, asset);

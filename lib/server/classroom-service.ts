@@ -180,6 +180,7 @@ export class ClassroomService {
       for(const row of active.rows){await this.settle(db,row);await this.save(db,row);}
       const current=active.rows.find(row=>row.status!=='ended');
       const result=await db.query(`SELECT r.id,r.course_id,r.started_at,r.ended_at,r.end_reason,r.elapsed_ms,c.manifest->>'title' AS course_title,
+        c.manifest->'cover'->>'image' AS cover_image,
         j.status AS note_status,(SELECT count(*)::integer FROM teeko_classroom_note_records n WHERE n.classroom_id=r.id) AS note_count
         FROM teeko_classrooms r JOIN teeko_courses c ON c.id=r.course_id AND c.version=r.course_version
         LEFT JOIN teeko_classroom_note_jobs j ON j.classroom_id=r.id
@@ -188,6 +189,7 @@ export class ClassroomService {
         ORDER BY r.ended_at DESC,r.id DESC LIMIT $5`,[accountId,TOPIC_CATALOG.map(topic=>topic.id),cursor?.endedAt??null,cursor?.id??null,pageSize+1]);
       const records:TopicHistoryRecord[]=result.rows.slice(0,pageSize).map(row=>({
         id:row.id,courseId:row.course_id,courseTitle:row.course_title,startedAt:row.started_at.toISOString(),endedAt:row.ended_at.toISOString(),
+        ...(row.cover_image ? {coverImage:row.cover_image} : {}),
         endReason:row.end_reason,elapsedSeconds:Math.floor(Number(row.elapsed_ms)/1000),noteCount:row.note_count,
         adviceStatus:row.note_status==='pending'||row.note_status==='running'?'pending':row.note_status==='succeeded'?'ready':'unavailable',
       }));

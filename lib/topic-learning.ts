@@ -57,7 +57,7 @@ export function parseTopicHistoryQuery(input:unknown):{ok:true;query:{pageSize:n
  return{ok:true,query:{pageSize:parsed.data.pageSize,cursor}};
 }
 export const topicHistoryRecordSchema=z.object({
- id:z.string().uuid(),courseId:topicCardSchema.shape.id,courseTitle:z.string(),startedAt:z.string().datetime(),endedAt:z.string().datetime(),
+ id:z.string().uuid(),courseId:topicCardSchema.shape.id,courseTitle:z.string(),coverImage:topicCardSchema.shape.coverImage.optional(),startedAt:z.string().datetime(),endedAt:z.string().datetime(),
  endReason:z.enum(['manual','content_completed','time_limit','daily_limit']),elapsedSeconds:z.number().nonnegative(),
  adviceStatus:z.enum(['pending','ready','unavailable']),noteCount:z.number().int().nonnegative(),
 });

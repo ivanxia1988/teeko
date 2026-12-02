@@ -25,7 +25,7 @@ const upload = {course: manifest, authorNotes: draft.authorNotes, assets: {'page
 function attachFiles() {
   fireEvent.change(screen.getByLabelText('课程文件'), {target: {files: [new File([JSON.stringify(manifest)], 'course.json')]}});
   fireEvent.change(screen.getByLabelText('来源说明'), {target: {files: [new File([upload.authorNotes], 'AUTHOR-NOTES.md')]}});
-  fireEvent.change(screen.getByLabelText('页面素材'), {target: {files: Object.entries(upload.assets).map(([name, data]) => new File([data], name))}});
+  fireEvent.change(screen.getByLabelText('教材素材'), {target: {files: Object.entries(upload.assets).map(([name, data]) => new File([data], name))}});
 }
 
 function submitFiles() {
@@ -69,6 +69,21 @@ test('admin upload remains a draft until explicit confirmation, then shows its p
   await waitFor(() => assert(screen.getByText(/v2 已发布/)));
   assert(requests.some(([path]) => path === `/api/v1/admin/courses/${importId}/publish`));
   assert(!screen.queryByRole('button', {name: '发布教材'}));
+});
+
+test('admin previews an uploaded cover through the authenticated asset route', async () => {
+  const cover = {image: '/course-assets/whale-snot-drones/2/cover.webp', width: 1536, height: 1024};
+  globalThis.fetch = async () => Response.json({ok: true, courses: [{...draft, manifest: {...manifest, cover}}]});
+  render(<AdminCourses />);
+  const coverControl = await screen.findByRole('button', {name: '封面'});
+  fireEvent.click(coverControl);
+  const artwork = screen.getByRole('img', {name: '课程封面'});
+  assert.equal(artwork.getAttribute('src'), `/api/v1/admin/courses/${importId}/assets/cover.webp`);
+  assert.equal(artwork.getAttribute('width'), '1536');
+  assert.equal(coverControl.getAttribute('aria-pressed'), 'true');
+  assert(!screen.queryByRole('region', {name: '教学环节'}));
+  fireEvent.click(screen.getByRole('button', {name: '第 1 页'}));
+  assert(screen.getByRole('img', {name: '课件第 1 页'}));
 });
 
 test('admin shows validation details and can resubmit the same selected files', async () => {
