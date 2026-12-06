@@ -1,13 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {ClassroomJournalEvent} from '../lib/classroom-journal';
-import {buildClassroomTimeline,describeClassroomProgress} from '../lib/classroom-timeline';
+import {buildClassroomTimeline,describeClassroomProgress,classroomEnvironmentTitle,describeEnvironmentCounts} from '../lib/classroom-timeline';
 
 const turn='00000000-0000-4000-8000-000000000001',span='00000000-0000-4000-8000-000000000002';
 const other='00000000-0000-4000-8000-000000000003';
 const start=Date.parse('2026-11-15T00:00:00Z');
 const event=(id:string,patch:Partial<ClassroomJournalEvent>={},details:ClassroomJournalEvent['details']={}):ClassroomJournalEvent=>({id,createdAt:new Date(start).toISOString(),epoch:1,revision:2,stepIndex:0,kind:'interaction',actor:'application',status:'recorded',name:'test_event',text:null,correlationId:null,...patch,details});
 const progress=(events:ClassroomJournalEvent[],patch:Partial<Parameters<typeof describeClassroomProgress>[1]>={})=>describeClassroomProgress(events,{status:'active',now:start+1000,complete:true,...patch});
+
+test('topic annotation history identifies how playback was observed',()=>{
+ const row=(state:string)=>buildClassroomTimeline([event('1',{kind:'visual',name:'topic_mark_playback'},{state,objectIds:['whale']})])[0];
+ assert.equal(row('remote_audio_observed').note,'浏览器在显示标注时检测到老师音轨的声音。');
+ assert.equal(row('audio_position_reached').note,'浏览器已播放到标注位置。');
+});
+
+test('environment timeline separates acoustic evidence, dispatch and GPT acceptance, keeping sampling counts in detail',()=>{
+ const scope={environmentReason:'overlapping_voices' as const,environmentStats:{windows:80,overlapWindows:47,noiseWindows:4,candidates:1,sent:1,acknowledged:1}};
+ const base={kind:'connection' as const,name:'voice_environment'};
+ const rows=buildClassroomTimeline([
+  event('1',base,{...scope,state:'sampled'}),
+  event('2',base,{...scope,state:'candidate'}),
+  event('3',{...base,status:'requested',correlationId:'teeko_1'},{...scope,state:'sent'}),
+  event('4',{...base,status:'confirmed',actor:'provider',correlationId:'teeko_1'},{...scope,state:'provider_acknowledged'}),
+  event('5',{...base,status:'failed'},{...scope,environmentReason:'background_noise',state:'send_failed'}),
+ ]);
+ assert.deepEqual(rows.map(row=>row.title),['检测到可能影响交流的声音','已向 GPT 发送安静环境提醒','GPT 已接收安静环境提醒','安静环境提醒发送失败']);
+ assert.equal(rows[0].text,'疑似持续人声重叠');assert.equal(rows[3].text,'持续背景噪声');
+ assert.match(rows[2].note??'',/播放情况尚未确认/);assert.equal(rows[3].severity,'error');
+ assert.equal(classroomEnvironmentTitle('sampled'),'环境声音采样汇总');
+ assert.match(describeEnvironmentCounts(rows[2].events[0].details.environmentStats)??'',/80 个声音窗口.*47 个疑似人声重叠.*GPT 已接收 1 次/);
+ const empty={windows:0,overlapWindows:0,noiseWindows:0,candidates:0,sent:0,acknowledged:0};
+ assert.match(describeEnvironmentCounts(empty)??'',/分析 0 个声音窗口/);
+});
 
 test('GPT playback hold has a reason and wall time without claiming the speaker was identified',()=>{
  const [row]=buildClassroomTimeline([event('1',{kind:'connection',name:'voice_playback_held'},{state:'learner_audio',durationMs:870})]);

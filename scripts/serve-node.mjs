@@ -30,7 +30,7 @@ export async function startNodeClassroomServer(options = {}) {
     });
   });
   const open = options.open ?? (await import('../lib/server/classroom-runtime.ts')).openClassroomVoice;
-  const sockets = attachClassroomSockets(server, { ...options.socketOptions, origin, open });
+  const sockets = attachClassroomSockets(server, { directOpenAI: true, ...options.socketOptions, origin, open });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, hostname, () => { server.off('error', reject); resolve(); });
@@ -58,7 +58,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     let stopping = false;
     const shutdown = () => {
       if (stopping) return; stopping = true;
-      const force = setTimeout(() => process.exit(1), 12000); force.unref();
+      // Allow an in-flight Live session creation and its bounded hangup attempts to settle.
+      const force = setTimeout(() => process.exit(1), 25000); force.unref();
       void instance.close().then(() => process.exit(0), () => process.exit(1));
     };
     process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

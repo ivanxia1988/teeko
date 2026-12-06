@@ -5,7 +5,7 @@ import {ArrowLeft,ArrowRight,Copy,Pause,Play,RefreshCw,Search} from 'lucide-reac
 import {sanitizeClassroomJournalText,classroomJournalEventsResponseSchema,classroomJournalListResponseSchema,type ClassroomJournalEvent,type ClassroomJournalEvents,type ClassroomJournalList} from '../../lib/classroom-journal';
 import {formatClassroomDiagnosticId,formatPersistentEventDiagnosticId} from '../../lib/classroom-diagnostic-id';
 import {projectClassroomDiagnostics,exportClassroomDiagnostics,isDiagnosticAnomaly,type DiagnosticEvent} from '../../lib/classroom-diagnostics';
-import {buildClassroomTimeline,describeClassroomProgress} from '../../lib/classroom-timeline';
+import {buildClassroomTimeline,describeClassroomProgress,classroomEnvironmentTitle,describeEnvironmentCounts} from '../../lib/classroom-timeline';
 import {ClassroomTimeline} from './classroom-timeline';
 import {describeAudioContinuity} from '../../lib/classroom-audio-diagnostics';
 import {AccountRequestError} from '../product/account-request';
@@ -32,14 +32,17 @@ function EventCard({event,target,classroomId,coverage,onCopyId,showText=true,bus
   ['服务错误类型',event.providerErrorType],['服务错误分类',event.providerErrorReason],['服务错误代码类别',event.providerErrorCode],['错误字段类别',event.providerErrorCodeKind],['错误字段形态',event.providerErrorCodeShape],
   ['错误代码指纹',event.providerErrorCodeFingerprint],['错误消息指纹',event.providerErrorMessageFingerprint],['技术类别',event.providerErrorMessageCategories?.join('、')],['错误参数类别',event.providerErrorParam],['请求关联',event.requestCorrelation],['请求类型',event.requestType],['应用请求ID',event.requestId],
  ];
+ const environmentTitle=event.name==='voice_environment'?classroomEnvironmentTitle(business?.state??event.state??undefined):null;
+ const environmentCounts=environmentTitle?describeEnvironmentCounts(business?.environmentStats):null;
  const businessFacts=business?[
   ['请求对象',business.objectIds?.join('、')],['已标记对象',business.highlighted?.join('、')],['动作',business.action],['应用结果',business.resultStatus],
   ['请求内容',business.question??business.answer],['结果说明',business.message],['笔迹条数',business.strokeCount],['笔迹点数',business.pointCount],
  ] .filter(([,value])=>value!==undefined&&value!=='').map(([label,value])=>[label,sanitizeClassroomJournalText(String(value),1000)]):[];
  return <li id={`diagnostic-event-${event.id}`} tabIndex={-1} className="td-event" data-anomaly={anomaly(event)} data-target={target} aria-label={`事件 ${event.id}`}>
-  <header><strong>{actorName[event.actor]}</strong><span>{event.name}</span><span className="ta-chip">{statusName[event.status]}</span><a href={`/admin/diagnostics?classroomId=${classroomId}&eventId=${event.id}`} aria-label={`事件 ${event.id} 的定位链接`}>#{event.id}</a>{diagnosticId&&<button type="button" aria-label={`复制事件 ${event.id} 的排查ID`} onClick={()=>{void onCopyId(diagnosticId,'事件');}}><Copy size={14}/>复制ID</button>}</header>
+  <header><strong>{actorName[event.actor]}</strong><span>{environmentTitle??event.name}</span><span className="ta-chip">{statusName[event.status]}</span><a href={`/admin/diagnostics?classroomId=${classroomId}&eventId=${event.id}`} aria-label={`事件 ${event.id} 的定位链接`}>#{event.id}</a>{diagnosticId&&<button type="button" aria-label={`复制事件 ${event.id} 的排查ID`} onClick={()=>{void onCopyId(diagnosticId,'事件');}}><Copy size={14}/>复制ID</button>}</header>
   {showText&&event.text&&<p className="td-utterance">{event.text}</p>}
   <div className="td-tags"><time dateTime={event.createdAt}>{when(event.createdAt)} · 记录时间</time><span>{event.clock==='server'?'服务端时钟':event.clock==='client'?'客户端时钟':'时钟未采集'}</span><span>{event.playback==='client_reported'?'客户端报告播放（未独立核验）':event.playback==='generated'||(event.kind==='utterance'&&event.actor==='teacher')?'生成文字（不代表已播放）':event.source?`来源：${event.source}`:'来源未采集'}</span></div>
+  {environmentCounts&&<p className="td-note">{environmentCounts}</p>}
   {event.audioStats&&<p className="td-note">{describeAudioContinuity(event.audioStats)}。这是本端排程与传输观察，不等于已确认网络故障或实际听到断音。</p>}
   <dl className="td-event-facts"><div><dt>阶段</dt><dd>{event.pointStage??event.latencyStage??event.phase??'未采集'}</dd></div><div><dt>本端耗时</dt><dd>{event.elapsedMs===null?'未采集':`${event.elapsedMs} ms`}</dd></div><div><dt>排队</dt><dd>{event.queueMs===null?'未采集':`${event.queueMs} ms`}</dd></div><div><dt>往返</dt><dd>{event.rttMs===null?'未采集':`${event.rttMs} ms`}</dd></div><div><dt>故障码</dt><dd>{event.errorCode??'未采集'}</dd></div><div><dt>状态</dt><dd>{event.state??'未采集'}</dd></div><div><dt>连接 / 题目</dt><dd>{event.epoch} / {event.stepIndex+1}</dd></div></dl>
   {diagnosticFacts.some(([,value])=>value!==undefined&&value!=='')&&<dl className="td-business-facts">{diagnosticFacts.filter(([,value])=>value!==undefined&&value!=='').map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}

@@ -2,7 +2,7 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Camera,CameraOff} from 'lucide-react';
 import {ClassroomCamera,type ClassroomCameraState} from '../../lib/classroom-camera';
-import type {ClassroomVisionState} from '../../lib/classroom-vision';
+import {cameraVisionStatusText,type ClassroomVisionState} from '../../lib/classroom-vision';
 
 export function useClassroomCamera(classroomId:string,enabled:boolean){
  const [entry,setEntry]=useState<{id:string;value:ClassroomCameraState}>({id:classroomId,value:{status:'off',stream:null,message:''}});
@@ -31,7 +31,7 @@ export function ClassroomCameraPreview({camera,name,vision,controls=true}:{camer
    {on&&vision&&failed&&<button type="button" className="tk-vision-toggle" disabled={!vision.enabled} onClick={vision.toggle}>重试画面分享</button>}
    {controls&&<ClassroomCameraButton camera={camera} vision={vision}/>}
   </div>
-  {on&&(vision?.state.status==='error'||vision?.state.status==='unavailable')&&<p className="tk-vision-message" role="status">{vision.state.status==='error'?'画面分享已停止，可重试；语音课堂可以继续。':'当前课堂暂不支持画面分享，可以继续语音上课。'}</p>}
+  {on&&vision&&(failed||(vision.state.status==='starting'&&vision.state.errorCode))&&<p className="tk-vision-message" role="status">{cameraVisionStatusText(vision.state.status,vision.state.errorCode)}</p>}
   {camera.state.message&&!requesting&&<p className="tk-camera-message" role="status">{camera.state.message}</p>}
  </div>;
 }

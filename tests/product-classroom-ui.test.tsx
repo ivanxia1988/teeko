@@ -91,6 +91,17 @@ test('a topic route with prepared audio connects on arrival without another lear
  check(screen.getByRole('button',{name:'暂停课堂'}));
 });
 
+test('formal lessons select direct media for frozen GPT and measure the peer route',async()=>{
+ const f=fixture({...snapshot,preferences:{...snapshot.preferences,provider:'openai'}});
+ let selected=false;
+ render(<Classroom classroomId={snapshot.id} voiceFactory={options=>{selected=options.directOpenAI===true;return f.voiceFactory(options);}} checkMicrophone={f.checkMicrophone}/>);
+ await waitFor(()=>check(screen.getByRole('button',{name:'检查麦克风'})));
+ await startCameraTestLesson();
+ assert.equal(selected,true);
+ assert.match(screen.getByLabelText('老师连接质量').title,/你的设备到老师语音服务/);
+ assert.match(screen.getByLabelText('你的连接质量').title,/你的设备到课堂服务/);
+});
+
 test('topic classroom keeps teacher circles and audio controls without learner pointing, pen or next buttons',async()=>{
  const f=fixture({...snapshot,teacherObjectIds:['apple']});
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);

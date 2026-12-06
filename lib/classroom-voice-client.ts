@@ -1,10 +1,12 @@
+import { isGptDirectAudioSdp } from './classroom-gpt-direct-sdp';
+import { ClassroomGptDirectMedia, type ClassroomDirectMedia, type DirectMediaCallbacks } from './classroom-gpt-direct-media';
 import type {ClassroomBoardInput} from './classroom-board';
 import type { ClassroomSnapshot } from './classroom-contract';
 import {ClassroomConnectionSamples,CLASSROOM_CONNECTION_INTERVAL_MS,CLASSROOM_CONNECTION_TIMEOUT_MS,isClassroomConnectionQuality,type ClassroomConnectionUpdate} from './classroom-connection';
 import { PcmVoiceAudio, type PcmVoiceAudioOptions,type PcmPlaybackState,type PcmPlaybackMetrics } from './voice-audio';
 import { classroomVoiceFailure, type ClassroomVoiceErrorCode, type ClassroomVoiceFailure } from './classroom-voice-errors';
 import {ClassroomCameraFrames,CLASSROOM_CAMERA_FRAME_BASE64,type ClassroomCameraFrameOwner} from './classroom-camera-frames';
-import {CLASSROOM_VISION_MAX_BASE64,type ClassroomVisionState} from './classroom-vision';
+import {CLASSROOM_VISION_MAX_BASE64,cameraVisionStatusText,isClassroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionState} from './classroom-vision';
 import {ClassroomChalkClientChannel} from './classroom-chalk-channel';
 import type {ClassroomChalkWriting} from './domain/classroom-chalk';
 import {captureClassroomToolState} from './classroom-tool-state';
@@ -38,6 +40,7 @@ export function microphoneStartError(failure: unknown): Error {
 type AudioOwner = Pick<PcmVoiceAudio, 'startCapture' | 'playChunk' | 'cancelPlayback' | 'mute' | 'resume' | 'close'> & Partial<Pick<PcmVoiceAudio,'flushAudioDiagnostics'|'atPlaybackSample'>>;
 export type ClassroomVoiceClientOptions = {
   classroomId: string; provider: 'qwen' | 'openai' | 'grok';
+  directOpenAI?: boolean;
   onState(state: VoiceState): void;
   onSnapshot(snapshot: ClassroomSnapshot): void;
   onLevel(role: 'child' | 'teacher', level: number): void;
@@ -53,6 +56,7 @@ export type ClassroomVoiceClientDependencies = {
   socket(url: string): WebSocket;
   origin(): string;
   audio(options: PcmVoiceAudioOptions, context?: AudioContext): AudioOwner;
+  directMedia?(callbacks: DirectMediaCallbacks, context?: AudioContext): ClassroomDirectMedia;
   startupMs: number; closeMs: number;
   frames?():ClassroomCameraFrameOwner;
   now?():number;
@@ -66,6 +70,15 @@ export class ClassroomVoiceClient {
   private socket: WebSocket | null = null;
   private stream: MediaStream | null = null;
   private audio: AudioOwner | null = null;
+  private direct: ClassroomDirectMedia | null = null;
+  private rtcPhase: 'waiting' | 'offering' | 'offered' | 'answering' | 'connected' = 'waiting';
+  private mediaSamples = new ClassroomConnectionSamples();
+  private mediaProbePending = false;
+  private directOutputHeard = false;
+  private directQuietSince = 0;
+  private directSampleAt = -Infinity;
+  private directVoicedAt = -Infinity;
+  private directBurstClaimed = false;
   private stopped = false;
   private started = false;
   private ready = false;
@@ -101,6 +114,7 @@ export class ClassroomVoiceClient {
   private playbackId=0;
   private topicMark:{contextKey:string;objectIds:Set<string>}|null=null;
   private topicMarkGeneration=0;
+  private directMarks = new Map<string, { id: number; expiresAt: number; observed: () => void }>();
   private playbackKnown=true;
   private playbackState:PcmPlaybackState|null=null;
   private chalkSnapshot:ClassroomSnapshot|null=null;
@@ -127,7 +141,26 @@ export class ClassroomVoiceClient {
     try {
       // A normal connection starts inside the click. Topic navigation can hand over an already authorized graph and stream.
       const prepared = this.prepared;
-      this.audio = this.dependencies.audio({ inputSampleRate: this.options.provider === 'qwen' ? 16000 : 24000, frameMs: 100,
+      if (this.options.directOpenAI && this.options.provider === 'openai') {
+        const callbacks: DirectMediaCallbacks = {
+          onConnected: () => {
+            if (this.stopped || this.rtcPhase !== 'answering') return;
+            this.rtcPhase = 'connected';
+            if (!this.send({ type: 'rtc.connected' })) this.directFailure('transport_error');
+          },
+          onFailure: code => this.directFailure(code),
+          onPlaybackSample: level => this.observeDirectPlayback(level),
+          onLevel: (role, level) => {
+            if (this.ready && !this.stopped) this.options.onLevel(role, role === 'child' && this.muted ? 0 : level);
+          },
+        };
+        try {
+          this.direct = this.dependencies.directMedia ? this.dependencies.directMedia(callbacks, prepared?.audioContext) : new ClassroomGptDirectMedia(callbacks, undefined, prepared?.audioContext);
+        } catch {
+          this.directFailure('transport_error');
+          throw new Error('当前浏览器无法建立实时语音直连。');
+        }
+      } else this.audio = this.dependencies.audio({ inputSampleRate: this.options.provider === 'qwen' ? 16000 : 24000, frameMs: 100,
         onFrame: (audio,metrics) => {
           if(!this.ready||this.stopped||this.muted)return;
           const metadata=this.recoveryChecking?undefined:this.latency.capture(metrics);
@@ -151,6 +184,7 @@ export class ClassroomVoiceClient {
       const stream = prepared?.stream ?? await this.dependencies.media();
       if (this.stopped) { stream.getTracks().forEach(track => track.stop()); return; }
       this.stream = stream;
+      if (this.direct) stream.getAudioTracks().forEach(track => { track.enabled = false; });
       const url = new URL(`/ws/classrooms/${encodeURIComponent(this.options.classroomId)}`, this.dependencies.origin());
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       this.socket = this.dependencies.socket(url.href);
@@ -166,7 +200,7 @@ export class ClassroomVoiceClient {
     } catch (error) {
       if (!this.stopped) {
         if (this.stream) this.fail('语音连接未成功，请检查网络后重试。');
-        else if (!this.audio) this.fail(error instanceof Error && error.message.startsWith('当前浏览器') ? error.message : '无法启动课堂语音，请重试。', 'audio_capture_failed');
+        else if (!this.audio && !this.direct) this.fail(error instanceof Error && error.message.startsWith('当前浏览器') ? error.message : '无法启动课堂语音，请重试。', 'audio_capture_failed');
         else this.fail(microphoneStartError(error).message, 'microphone_denied');
       }
       throw error;
@@ -180,14 +214,36 @@ export class ClassroomVoiceClient {
     if (this.stopped || typeof raw !== 'string' || raw.length > 512_000) return;
     let event: Record<string, unknown>;
     try { event = JSON.parse(raw) as Record<string, unknown>; if (!event || typeof event !== 'object') return; } catch { this.fail('语音服务响应异常，请重新连接。'); return; }
-    if (event.type === 'ready') {
+    if (event.type === 'rtc.start' || event.type === 'rtc.answer') {
+      const direct = this.direct;
+      if (!direct || !this.stream || this.ready) { this.directFailure('protocol_error'); return; }
+      try {
+        if (event.type === 'rtc.start' && this.rtcPhase === 'waiting') {
+          this.rtcPhase = 'offering';
+          const sdp = await direct.offer(this.stream);
+          if (this.stopped) return;
+          this.rtcPhase = 'offered';
+          if (!this.send({ type: 'rtc.offer', sdp })) this.directFailure('transport_error');
+        } else if (event.type === 'rtc.answer' && this.rtcPhase === 'offered' && isGptDirectAudioSdp(event.sdp)) {
+          this.rtcPhase = 'answering';
+          await direct.answer(event.sdp);
+        } else this.directFailure('protocol_error');
+      } catch { if (!this.stopped) this.directFailure('transport_error'); }
+    } else if (event.type === 'ready') {
       if (this.ready) return;
-      if (event.inputSampleRate !== (this.options.provider === 'qwen' ? 16000 : 24000) || event.outputSampleRate !== 24000) { this.fail('语音采样配置不一致，请重新连接。', 'invalid_audio'); return; }
+      if (this.direct) {
+        if (event.transport !== 'webrtc_direct' || this.rtcPhase !== 'connected') { this.directFailure('protocol_error'); return; }
+        this.direct.activate();
+        this.stream?.getAudioTracks().forEach(track => { track.enabled = !this.muted; });
+      } else {
+        if (event.transport === 'webrtc_direct' || event.inputSampleRate !== (this.options.provider === 'qwen' ? 16000 : 24000) || event.outputSampleRate !== 24000) { this.fail('语音采样配置不一致，请重新连接。', 'invalid_audio'); return; }
+      }
       this.ready = true;
       try {
-        await this.audio?.startCapture(this.stream!);
+        if (this.audio) await this.audio.startCapture(this.stream!);
         if (this.stopped) return;
         this.audio?.mute(this.muted);
+        if (this.muted) this.send({ type: 'mute', muted: true });
         if (this.startup) clearTimeout(this.startup); this.startup = null;
         this.send({type:'client.capabilities',diagnosticsVersion:1,pointVersion:1});this.options.onState('connected'); this.startConnectionChecks(); this.startResolve?.(); this.startResolve = null; this.startReject = null;
       } catch { if (!this.stopped) this.fail('无法启动麦克风采集，请重新连接。', 'audio_capture_failed'); }
@@ -198,7 +254,7 @@ export class ClassroomVoiceClient {
       const quality=this.connectionSamples.record(this.connectionNow()-pending.sentAt);
       this.options.onConnectionQuality?.({link:'device',quality});
     } else if(event.type==='connection.quality'){
-      if(this.ready&&event.link==='teacher'&&isClassroomConnectionQuality(event.quality))this.options.onConnectionQuality?.({link:'teacher',quality:event.quality});
+      if(this.ready&&!this.direct&&event.link==='teacher'&&isClassroomConnectionQuality(event.quality))this.options.onConnectionQuality?.({link:'teacher',quality:event.quality});
     } else if(event.type==='board.state'){
       if(this.boardContext&&event.generation===this.boardGeneration&&(event.status==='error'||event.status==='unavailable'))this.reportError('教材笔迹暂时无法传给老师；语音仍可继续，请重新连接后再试。');
     } else if(event.type==='voice.recovery'){
@@ -216,23 +272,40 @@ export class ClassroomVoiceClient {
       const status=event.status as ClassroomVisionState['status'];
       if(status!=='starting'&&this.visionStartup){clearTimeout(this.visionStartup);this.visionStartup=null;}
       if(status==='off'||status==='error'||status==='unavailable'){this.frames?.stop();this.frames=null;this.visionActive=false;}
-      this.publishVision(status);
+      this.publishVision(status,isClassroomVisionErrorCode(event.errorCode)?event.errorCode:undefined);
     } else if(event.type==='diagnostic.latency'){
       if(this.ready&&!this.recoveryChecking)this.latency.receive(event);
     } else if(event.type==='diagnostic.response'){
       if(!this.recoveryChecking)this.receiveDiagnosticResponse(event);
+    } else if (this.direct && (event.type === 'rtc.output' || event.type === 'interrupt')) {
+      if (this.ready && Number.isSafeInteger(event.playbackId) && Number(event.playbackId) > this.playbackId) {
+        this.directMarks.clear();
+        this.observePlaybackId(event.playbackId);
+        const now = this.connectionNow();
+        if (event.type === 'interrupt') {
+          this.clearTopicMark();
+          this.directBurstClaimed = true;
+          this.directOutputHeard = true;
+          this.directQuietSince = now;
+        } else {
+          // RTP and sideband have independent clocks. A recently played short word may precede its ID.
+          this.directOutputHeard = !this.directBurstClaimed && now - this.directVoicedAt <= 650 && now - this.directSampleAt <= 300;
+          if (this.directOutputHeard) this.directBurstClaimed = true;
+        }
+        this.playbackState = null;
+      }
     } else if(event.type==='playback.probe'){
-      if(this.ready&&Object.keys(event).length===2&&typeof event.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(event.id)){this.playbackProbe=event.id;this.reportPlayback();}
+      if(this.ready&&Object.keys(event).length===2&&typeof event.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(event.id)){this.playbackProbe=event.id;if(!this.direct)this.reportPlayback();}
     } else if(typeof event.type==='string'&&event.type.startsWith('chalk.')){
       if(this.ready&&!this.startResolve&&this.options.onChalk)this.chalk.receive(event);
     } else if(event.type==='topic.mark'){
       this.receiveTopicMark(event);
-    } else if (event.type === 'audio' && this.ready && typeof event.audio === 'string' && event.sampleRate === 24000){
+    } else if (event.type === 'audio' && !this.direct && this.ready && typeof event.audio === 'string' && event.sampleRate === 24000){
       const tag=event.diagnosticSpanId===undefined?this.diagnosticSpan:typeof event.diagnosticSpanId==='string'&&this.diagnosticResponses.has(event.diagnosticSpanId)?event.diagnosticSpanId:null;
       // Unknown mixed tails may still contain an earlier span. Its completion is no longer measurable.
       if(event.diagnosticSpanId!==undefined&&tag===null)this.clearDiagnosticPlayback();
       this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.playChunk(event.audio, 24000,tag??undefined,this.latency.audio(event.latencyMeasurementId),this.topicTimeline(event));
-    } else if (event.type === 'interrupt') {this.clearTopicMark();this.audio?.flushAudioDiagnostics?.();this.latency.interrupt();this.clearDiagnosticPlayback();this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.cancelPlayback();}
+    } else if (event.type === 'interrupt' && !this.direct) {this.clearTopicMark();this.audio?.flushAudioDiagnostics?.();this.latency.interrupt();this.clearDiagnosticPlayback();this.observePlaybackId(event.playbackId);this.playbackState=null;this.audio?.cancelPlayback();}
     else if (event.type === 'snapshot') {
       const value = event.classroom;
       if (value && typeof value === 'object' && 'id' in value && value.id === this.options.classroomId && 'revision' in value && Number.isInteger(value.revision)) {
@@ -254,6 +327,7 @@ export class ClassroomVoiceClient {
     const hadMark=this.topicMark!==null;
     this.topicMark=null;
     this.topicMarkGeneration++;
+    this.directMarks.clear();
     if(publish&&hadMark&&this.chalkSnapshot)this.publishSnapshot(this.chalkSnapshot);
   }
   private publishSnapshot(snapshot:ClassroomSnapshot){
@@ -264,12 +338,28 @@ export class ClassroomVoiceClient {
     const snapshot=this.chalkSnapshot;
     if(!this.ready||this.stopped||this.options.provider!=='openai'||!snapshot?.course.topic||snapshot.status!=='active'||event.contextKey!==this.audioDiagnosticContext||typeof event.objectId!=='string'||!classroomSpeechMarkTargets(snapshot).includes(event.objectId)||typeof event.streamId!=='string'||event.streamId.length>128||!Number.isSafeInteger(event.sample)||(event.sample as number)<1)return;
     const generation=this.topicMarkGeneration,contextKey=this.audioDiagnosticContext!,objectId=event.objectId,streamId=event.streamId,sample=event.sample as number;
-    this.audio?.atPlaybackSample?.({timelineId:streamId,sample,onPlayed:()=>{
+    const direct = !!this.direct;
+    const id = event.playbackId;
+    const observed = () => {
       if(this.stopped||generation!==this.topicMarkGeneration||contextKey!==this.audioDiagnosticContext||!this.chalkSnapshot)return;
       this.topicMark??={contextKey,objectIds:new Set()};
       this.topicMark.objectIds.add(objectId);this.publishSnapshot(this.chalkSnapshot);
-      this.send({type:'topic.mark.played',contextKey,objectId,streamId,sample});
-    }});
+      this.send(direct ? {type:'topic.mark.observed',contextKey,objectId,streamId,sample,playbackId:id} : {type:'topic.mark.played',contextKey,objectId,streamId,sample});
+    };
+    if (!direct) { this.audio?.atPlaybackSample?.({timelineId:streamId,sample,onPlayed:observed}); return; }
+    if (!Number.isSafeInteger(id) || id !== this.playbackId || id < 1 || this.directMarks.size >= 12 || this.topicMark?.objectIds.has(objectId)) return;
+    const now = this.connectionNow();
+    this.directMarks.set(objectId, { id, expiresAt: now + 1500, observed });
+    this.observeDirectMarks(now);
+  }
+  private observeDirectMarks(now:number) {
+    for (const [objectId, mark] of this.directMarks) {
+      if (mark.id !== this.playbackId || now > mark.expiresAt) { this.directMarks.delete(objectId); continue; }
+      // The RTP track has no application PCM offsets. Only attest nearby audible playback on this output.
+      if (!this.directOutputHeard || now - this.directVoicedAt > 250 || now - this.directSampleAt > 250) continue;
+      this.directMarks.delete(objectId);
+      mark.observed();
+    }
   }
   private pointScope(){
     try{
@@ -312,6 +402,7 @@ export class ClassroomVoiceClient {
   private audioDiagnosticContextChanged(snapshot:ClassroomSnapshot){
     const next=snapshot.status==='active'&&Number.isSafeInteger(snapshot.connectionEpoch)&&snapshot.connectionEpoch>0&&Number.isSafeInteger(snapshot.stepIndex)&&snapshot.stepIndex>=0?`${snapshot.id}:${snapshot.connectionEpoch}:${snapshot.stepIndex}`:null;
     if(next===this.audioDiagnosticContext)return;
+    if (this.direct && this.audioDiagnosticContext !== null) this.directBurstClaimed = true;
     // Flush while the old context is still bound; telemetry must not relabel old audio.
     this.audio?.flushAudioDiagnostics?.();if(this.audioDiagnosticContext!==null&&this.options.provider==='openai'&&snapshot.course.id==='whale-snot-drones'&&snapshot.course.version==='1')this.audio?.cancelPlayback();this.clearTopicMark(false);this.audioDiagnosticContext=next;
   }
@@ -358,6 +449,33 @@ export class ClassroomVoiceClient {
     if(!this.ready||this.stopped||!this.playbackProbe||!this.playbackKnown||!this.playbackState?.running||this.playbackState.audiblePending)return;
     if(this.send({type:'playback.state',probeId:this.playbackProbe,playbackId:this.playbackId,running:true,audiblePending:false}))this.playbackProbe=null;
   }
+  private observeDirectPlayback(level: number) {
+    if (!this.ready || this.stopped || !this.direct) return;
+    const now = this.connectionNow();
+    const continuous = now - this.directSampleAt <= 300;
+    if (!continuous) {
+      this.directQuietSince = now;
+      this.directBurstClaimed = true;
+    }
+    if (level >= .006) {
+      // Match the owner's 350 ms speech gap, and never split one sustained sound across output IDs.
+      if (this.directVoicedAt === -Infinity || continuous && now - this.directQuietSince >= 350) this.directBurstClaimed = false;
+      this.directVoicedAt = now;
+      this.directQuietSince = now;
+      if (this.playbackId > 0 && !this.directOutputHeard && !this.directBurstClaimed) {
+        this.directOutputHeard = true;
+        this.directBurstClaimed = true;
+      }
+    }
+    this.directSampleAt = now;
+    this.observeDirectMarks(now);
+    this.playbackState = { running: true, audiblePending: (this.playbackId > 0 && !this.directOutputHeard) || now - this.directQuietSince < 500 };
+    this.reportPlayback();
+  }
+  private directFailure(code: ClassroomVoiceErrorCode) {
+    const failure = classroomVoiceFailure(code);
+    this.fail(failure.message, failure.code);
+  }
   private releaseLocal() {
     this.clearTopicMark();
     this.audioDiagnosticContext=null;
@@ -374,6 +492,7 @@ export class ClassroomVoiceClient {
       void this.prepared.audioContext.close().catch(() => {});
       this.prepared = undefined;
     }
+    this.direct?.close(); this.direct = null;
     this.audio?.close(); this.audio = null;
     this.options.onLevel('child', 0); this.options.onLevel('teacher', 0);
     this.options.onPlaybackQueue?.(0);
@@ -441,10 +560,25 @@ export class ClassroomVoiceClient {
     if(sent)this.boardLastSent=now;return sent;
   }
   private connectionNow(){return this.dependencies.now?.()??performance.now();}
+  private async checkDirectMediaQuality() {
+    const media = this.direct;
+    if (!media || this.mediaProbePending) return;
+    this.mediaProbePending = true;
+    try {
+      const rtt = await media.rtt();
+      if (this.direct === media && !this.stopped) this.options.onConnectionQuality?.({
+        link: 'teacher', quality: rtt === null ? this.mediaSamples.reset() : this.mediaSamples.record(rtt),
+      });
+    } catch {
+      if (this.direct === media && !this.stopped) this.options.onConnectionQuality?.({ link: 'teacher', quality: this.mediaSamples.reset() });
+    } finally { this.mediaProbePending = false; }
+  }
   private startConnectionChecks(){
     this.options.onConnectionQuality?.({link:'device',quality:{status:'checking',rttMs:null}});
     const probe=()=>{
-      if(this.stopped||!this.ready||this.connectionPending)return;
+      if(this.stopped||!this.ready)return;
+      if(this.direct)void this.checkDirectMediaQuality();
+      if(this.connectionPending)return;
       const nonce=`cq_${++this.connectionSequence}`,sentAt=this.connectionNow();
       this.connectionPending={nonce,sentAt};
       if(!this.send({type:'ping',nonce})){this.connectionPending=null;this.options.onConnectionQuality?.({link:'device',quality:this.connectionSamples.missed()});return;}
@@ -461,9 +595,8 @@ export class ClassroomVoiceClient {
     const quality=this.connectionSamples.reset();
     this.options.onConnectionQuality?.({link:'device',quality});this.options.onConnectionQuality?.({link:'teacher',quality});
   }
-  private publishVision(status:ClassroomVisionState['status']){
-    const messages={off:'',starting:'正在开启画面分享…',sharing:'画面分享中',error:'画面分享已停止，请重试；语音课堂可以继续。',unavailable:'当前课堂暂不支持画面分享，可以继续语音上课。'};
-    this.options.onVisionState?.({status,generation:this.visionGeneration,message:messages[status]});
+  private publishVision(status:ClassroomVisionState['status'],errorCode?:ClassroomVisionErrorCode){
+    this.options.onVisionState?.({status,generation:this.visionGeneration,...(errorCode?{errorCode}:{}),message:cameraVisionStatusText(status,errorCode)});
   }
   startVision(stream:MediaStream):boolean{
     if(this.options.provider==='grok'){this.visionGeneration++;this.publishVision('unavailable');return false;}
@@ -493,7 +626,7 @@ export class ClassroomVoiceClient {
   }
   setMuted(muted: boolean) {
     if (this.stopped) return;
-    this.latency.reset();this.inputCaptureAt=null;this.muted = muted; this.audio?.mute(muted); this.stream?.getTracks().forEach(track => { track.enabled = !muted; });
+    this.latency.reset();this.inputCaptureAt=null;this.muted = muted; this.audio?.mute(muted); this.stream?.getTracks().forEach(track => { track.enabled = !muted && (!this.direct || this.ready); });
     if (this.ready) this.send({ type: 'mute', muted });
   }
   stop(): Promise<void> {

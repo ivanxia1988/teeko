@@ -17,6 +17,19 @@ async function click(name:string){await act(async()=>{fireEvent.click(screen.get
 async function openTimelineDetails(){const row=document.querySelector('.td-timeline-item details') as HTMLDetailsElement;assert(row);if(!row.open){await act(async()=>{fireEvent.click(row.querySelector('summary')!);await new Promise(resolve=>setTimeout(resolve,0));});}}
 function fixture(handler?:(url:URL)=>Response|Promise<Response>){const calls:URL[]=[];globalThis.fetch=async input=>{const url=new URL(String(input),'http://localhost');calls.push(url);return handler?handler(url):Response.json(url.pathname.endsWith('/events')?details():list());};return calls;}
 
+test('environment sampling stays in technical details while reminder acceptance is readable on the classroom timeline',async()=>{
+ const stats={windows:40,overlapWindows:20,noiseWindows:0,candidates:1,sent:1,acknowledged:1};
+ const entry=(id:string,state:string)=>event(id,{kind:'connection',actor:'application',name:'voice_environment',text:null,details:{state,environmentStats:stats,environmentReason:'overlapping_voices'}});
+ fixture(url=>Response.json(url.pathname.endsWith('/events')?details([entry('1','sampled'),entry('2','provider_acknowledged')]):list()));
+ render(<ClassroomDiagnostics classroomId={id}/>);
+ await waitFor(()=>assert(screen.getByText('GPT 已接收安静环境提醒')));
+ assert.equal(screen.queryByText('环境声音采样汇总'),null);
+ assert.equal(screen.queryByText(/累计分析 40 个声音窗口/),null);
+ await click('技术详情');
+ await waitFor(()=>assert(screen.getByText('环境声音采样汇总')));
+ assert(screen.getAllByText(/累计分析 40 个声音窗口/).length>0);
+});
+
 test('point and provider diagnosis fields stay in expanded details and are available without raw messages',async()=>{
  const pointId='90000000-0000-4000-8000-000000000001';fixture(()=>Response.json(details([event('1',{kind:'interaction',actor:'child',name:'point_trace',status:'failed',text:null,correlationId:pointId,details:{pointId,pointStage:'send_failed',pointReason:'not_ready',source:'client',clientDiagnosticsVersion:1,clientPointVersion:1,providerErrorType:'invalid_request_error',providerErrorReason:'response_overlap',providerErrorCodeKind:'number',providerErrorCodeShape:'numeric',providerErrorCodeFingerprint:'0123456789abcdef',providerErrorMessageFingerprint:'abcdef0123456789',providerErrorMessageCategories:['active','response'],requestType:'response.cancel',requestCorrelation:'missing'}})])));
  render(<ClassroomDiagnostics classroomId={id}/>);await waitFor(()=>assert(screen.getAllByText(/点选未发出/).length));assert.equal(screen.queryByText('response_overlap'),null);assert.equal(screen.queryByText('0123456789abcdef'),null);assert.equal(screen.queryByText('客户端诊断版本'),null);

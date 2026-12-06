@@ -93,8 +93,31 @@ function pointItem(events:ClassroomJournalEvent[]):ClassroomTimelineItem{
  const row=item(current?.event??events[0],'action',current?pointLabels[current.stage]:'点选过程记录',events.find(event=>event.details.objectIds?.length)?.details.objectIds?.join('、')??null,note);
  return{...row,id:events[0].id,eventIds:events.map(event=>event.id),events,severity:failure?['cancelled','expired'].includes(failure.stage)?'warning':'error':severity(events)};
 }
+export function classroomEnvironmentTitle(state: string | undefined): string | null {
+ switch (state) {
+  case 'sampled': return '环境声音采样汇总';
+  case 'candidate': return '检测到可能影响交流的声音';
+  case 'sent': return '已向 GPT 发送安静环境提醒';
+  case 'provider_acknowledged': return 'GPT 已接收安静环境提醒';
+  case 'send_failed': return '安静环境提醒发送失败';
+  default: return null;
+ }
+}
+
+export function describeEnvironmentCounts(stats:ClassroomJournalEvent['details']['environmentStats']):string|null {
+ if(!stats)return null;
+ return `本次连接累计分析 ${stats.windows} 个声音窗口，其中 ${stats.overlapWindows} 个疑似人声重叠、${stats.noiseWindows} 个有背景噪声。共检测到 ${stats.candidates} 次可能影响交流的情况，提醒已发送 ${stats.sent} 次，GPT 已接收 ${stats.acknowledged} 次。`;
+}
+
 function basicItem(event:ClassroomJournalEvent):ClassroomTimelineItem|null{
- if(event.name==='topic_mark_playback')return item(event,'visual','讲解触发教材标注',event.details.objectIds?.join('、')??null,'浏览器已播放到标注位置。');
+ if(event.name==='voice_environment'){
+  const {state,environmentReason}=event.details,title=classroomEnvironmentTitle(state);
+  if(!title||state==='sampled')return null;
+  const reason=environmentReason==='overlapping_voices'?'疑似持续人声重叠':environmentReason==='background_noise'?'持续背景噪声':null;
+  const note=state==='provider_acknowledged'?'GPT 已确认接收这条提醒，学生端播放情况尚未确认。':null;
+  return item(event,state==='send_failed'?'issue':'connection',title,reason,note);
+ }
+ if(event.name==='topic_mark_playback')return item(event,'visual','讲解触发教材标注',event.details.objectIds?.join('、')??null,event.details.state==='remote_audio_observed'?'浏览器在显示标注时检测到老师音轨的声音。':'浏览器已播放到标注位置。');
  if(event.name==='voice_playback_held'){
   const reasons:Record<string,string>={learner_audio:'麦克风检测到语音或正在确认停顿',learner_transcript:'等待学生语音转写结束',microphone_gap:'等待麦克风音频',context_ack:'等待语音服务确认课堂状态',annotation_result:'等待标注结果',previous_output:'等待上一段老师语音结束'};
   const reason=reasons[event.details.state??''];

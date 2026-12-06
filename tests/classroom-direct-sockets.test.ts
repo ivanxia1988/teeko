@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket, { WebSocketServer } from 'ws';
+import { refreshClassroom } from '../lib/server/classroom-events';
+import { createGptDirectCall } from '../lib/server/classroom-gpt-direct';
+import { attachClassroomSockets, type VoiceLease } from '../lib/server/classroom-sockets';
+import { captureClassroomToolState } from '../lib/classroom-tool-state';
+import { ROBOT_READING_COURSE } from '../lib/server/robot-reading-course';
+import { sanitizeClassroomJournalEntry } from '../lib/classroom-journal';
+import { teacherSnapshot } from './teacher-runtime-fixture';
+
+const origin = 'http://localhost:8080';
+const sdp = 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n';
+const sessionId = 'live_private_provider_session';
+type Event = Record<string, unknown>;
+
+async function until(check: () => boolean, message: string) {
+  const deadline = Date.now() + 3000;
+  while (!check()) {
+    assert.ok(Date.now() < deadline, message);
+    await delay(5);
+  }
+}
+
+function pcm(value: number, ms: number) {
+  const data = Buffer.alloc(ms * 48);
+  for (let i = 0; i < data.length; i += 2) data.writeInt16LE(value, i);
+  return data.toString('base64');
+}
+
+async function fixture(t: TestContext, options: {
+  cameraObservation?:string; language?:'english'|'bilingual';
+  provider?: 'openai' | 'qwen'; delayCreate?: boolean; delayAttach?: boolean; responseProgressMs?: number; delayHangup?: boolean;
+} = {}) {
+  const id = randomUUID(), provider = options.provider ?? 'openai';
+  const course=options.cameraObservation ? {...ROBOT_READING_COURSE,id:'topic-robot'} : ROBOT_READING_COURSE;
+  let snapshot = teacherSnapshot({ id, course, stepIndex: 1 });
+  snapshot.preferences.provider = provider;
+  if(options.language)snapshot.preferences.language=options.language;
+  const instructions = 'Private classroom policy fixture.';
+  const app = createServer(), providerHttp = createServer();
+  const providerEvents: Event[] = [], browserEvents: Event[] = [], journal: unknown[] = [];
+  const transcripts: Parameters<VoiceLease['transcript']>[0][] = [], started: string[] = [];
+  const httpCalls: string[] = [];
+  let released = 0, revoked = false, legacyConnections = 0, attaching = false;
+  let peer: WebSocket | undefined;
+  let allowCreate!: () => void, allowAttach!: () => void, allowHangup!: () => void;
+  const createGate = new Promise<void>(resolve => { allowCreate = resolve; });
+  const attachGate = new Promise<void>(resolve => { allowAttach = resolve; });
+  const hangupGate = new Promise<void>(resolve => { allowHangup = resolve; });
+  const vendor = new WebSocketServer({ server: providerHttp, verifyClient: (_info, done) => {
+    attaching = true;
+    if (options.delayAttach) void attachGate.then(() => done(true));
+    else done(true);
+  } });
+  vendor.on('connection', socket => {
+    peer = socket;
+    const send = (event: Event) => socket.send(JSON.stringify(event));
+    socket.on('message', data => {
+      const event: Event = JSON.parse(data.toString());
+      providerEvents.push(event);
+      if (event.type === 'session.close') send({ type: 'session.closed' });
+      if (event.type === 'session.update' && provider === 'qwen') send({ type: 'session.updated' });
+    });
+    if (provider === 'qwen') send({ type: 'session.created', session: { id: sessionId } });
+    else for (let i = 0; i < 2; i++) send({ type: 'session.started', event_id: 'same-start', session: { id: sessionId, instructions } });
+  });
+  providerHttp.listen(0, '127.0.0.1');
+  await once(providerHttp, 'listening');
+  const address = providerHttp.address();
+  assert.ok(address && typeof address !== 'string');
+  const connect = () => new WebSocket('ws://127.0.0.1:' + address.port);
+  const lease: VoiceLease = {
+    id, epoch: 1, provider, instructions, initialCue: 'Greet the learner.', remainingMs: 600_000, snapshot,
+    ...(options.cameraObservation ? {observe:async()=>({visible:true,description:options.cameraObservation!})} : {}),
+    heartbeat: async () => revoked ? null : { snapshot, instructions },
+    started: async value => { started.push(value); },
+    transcript: async value => { transcripts.push(value); },
+    tool: async () => ({ output: {}, snapshot }),
+    point: async () => {
+      snapshot = { ...snapshot, revision: snapshot.revision + 1 };
+      return { accepted: true, snapshot };
+    },
+    journal: async entry => { journal.push(entry); },
+    closed: async () => { released++; },
+  };
+  const owner = attachClassroomSockets(app, {
+    directOpenAI: true, origin, open: async () => lease,
+    config: () => ({ key: 'fixture-only', childDataReady: true,
+      model: provider === 'qwen' ? 'qwen3.8-omni-flash-realtime' : 'gpt-live-1',
+      voice: provider === 'qwen' ? 'Tina' : 'gleam', workspaceId: 'workspace', region: 'cn-beijing' }),
+    connect: () => { legacyConnections++; return connect(); },
+    createDirectCall: optionsForCall => createGptDirectCall({
+      ...optionsForCall, connect, fetcher: async input => {
+        const path = new URL(String(input)).pathname;
+        httpCalls.push(path);
+        if (path.endsWith('/hangup')) {
+          if (options.delayHangup) await hangupGate;
+          return new Response(null, { status: 204 });
+        }
+        if (options.delayCreate) await createGate;
+        return Response.json({ session: { id: sessionId }, transport: { type: 'webrtc', sdp } }, { status: 201 });
+      },
+    }),
+    responseProgressMs: options.responseProgressMs, heartbeatMs: 60_000, startupMs: 5000, utteranceSettleMs: 20, closeMs: 25, silencePromptEnabled: false,
+  });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  const port = app.address();
+  assert.ok(port && typeof port !== 'string');
+  const client = new WebSocket('ws://127.0.0.1:' + port.port + '/ws/classrooms/' + id, {
+    headers: { Origin: origin, Cookie: 'teeko_session=' + 't'.repeat(43) },
+  });
+  client.on('error', () => {});
+  client.on('message', data => { browserEvents.push(JSON.parse(data.toString())); });
+  let closing: Promise<void> | undefined;
+  const shutdown = () => closing ??= owner.close();
+  t.after(async () => {
+    allowCreate(); allowAttach(); allowHangup();
+    client.terminate();
+    await shutdown();
+    for (const socket of vendor.clients) socket.terminate();
+    await new Promise<void>(resolve => vendor.close(() => resolve()));
+    await new Promise<void>(resolve => providerHttp.close(() => resolve()));
+    await new Promise<void>(resolve => app.close(() => resolve()));
+  });
+  await once(client, 'open');
+  const send = (event: Event) => client.send(JSON.stringify(event));
+  const fromProvider = (event: Event) => { assert.ok(peer); peer.send(JSON.stringify(event)); };
+  const received = (type: string) => browserEvents.filter(event => event.type === type);
+  const offer = async () => {
+    await until(() => received('rtc.start').length > 0, 'No request for direct negotiation');
+    send({ type: 'rtc.offer', sdp });
+  };
+  const connected = async () => {
+    await until(() => received('rtc.answer').length > 0, 'SDP answer missing');
+    send({ type: 'rtc.connected' });
+    await until(() => received('ready').length > 0, 'Direct classroom did not become ready');
+  };
+  return {
+    id, send, fromProvider, received, offer, connected, httpCalls, providerEvents, browserEvents,
+    transcripts, journal, started, instructions, allowCreate, allowAttach, allowHangup, shutdown,
+    get attaching() { return attaching; }, get released() { return released; },
+    get legacyConnections() { return legacyConnections; },
+    revoke: async () => { revoked = true; await refreshClassroom(id); },
+    advance: async () => {
+      snapshot = { ...snapshot, revision: snapshot.revision + 1, stepIndex: snapshot.stepIndex + 1 };
+      await refreshClassroom(id, 'explicit_navigation');
+    },
+    point: () => {
+      const captured = captureClassroomToolState(snapshot);
+      assert.ok(captured.ok);
+      send({ type: 'interaction.point', eventId: randomUUID(), context: captured.snapshot.context, objectId: 'wings' });
+    },
+    barrier: async () => {
+      assert.ok(peer);
+      const pong = once(peer, 'pong');
+      peer.ping('test-barrier');
+      await pong;
+    },
+  };
+}
+
+test('direct classroom requires the sideband and browser media, starts once and keeps provider controls private', async t => {
+  const f = await fixture(t, { delayAttach: true });
+  await f.offer();
+  await until(() => f.attaching, 'Provider attachment did not start');
+  assert.equal(f.received('rtc.answer').length, 0);
+  assert.equal(f.received('ready').length, 0);
+  f.allowAttach();
+  await until(() => f.received('rtc.answer').length === 1, 'No answer after sideband opened');
+  await delay(25);
+  assert.deepEqual(f.started, []);
+  assert.equal(f.received('ready').length, 0);
+  assert.equal(f.providerEvents.some(event => event.type === 'session.commentary.append'), false);
+  await f.connected();
+  assert.deepEqual(f.started, [sessionId]);
+  assert.equal(f.received('ready')[0].transport, 'webrtc_direct');
+  assert.equal(f.legacyConnections, 0);
+  assert.equal(f.providerEvents.some(event => event.type === 'session.start'), false);
+  assert.equal(f.received('rtc.answer')[0].sdp, sdp);
+  assert.doesNotMatch(JSON.stringify(f.browserEvents), /live_private_provider_session|Private classroom policy|fixture-only/);
+  assert.ok(!JSON.stringify(f.journal).includes('RTP/SAVPF'), 'Journal must exclude SDP');
+});
+
+test('reflected audio monitors actual sample duration and commits a natural turn without application audio gating', async t => {
+  const f = await fixture(t);
+  await f.offer(); await f.connected();
+  const reflect = (value: number, count: number) => {
+    for (let i = 0; i < count; i++) f.fromProvider({ type: 'session.input_audio.append', audio: pcm(value, 20) });
+  };
+  const finals = () => f.transcripts.filter(row => row.role === 'child' && row.final);
+  reflect(1900, 12);
+  f.fromProvider({ type: 'session.input_transcript.delta', delta: 'The robot can fly.' });
+  reflect(0, 12);
+  f.fromProvider({ type: 'session.output_audio.delta', start_ms: 0, end_ms: 80, delta: pcm(1400, 80) });
+  await delay(70);
+  assert.deepEqual(finals(), [], '240 ms of silence cannot finish the answer');
+  reflect(0, 48);
+  await until(() => finals().length > 0, 'Missing completed input after measured silence');
+  assert.equal(finals()[0].text, 'The robot can fly.');
+  assert.equal(finals()[0].source, 'speech');
+  assert.equal(f.received('audio').length, 0);
+  assert.equal(f.providerEvents.some(event => event.type === 'session.input_audio.append'), false);
+  assert.doesNotMatch(JSON.stringify(f.providerEvents), /learner is speaking now|listen without speaking over/i);
+  assert.equal(f.received('interrupt').length, 0);
+});
+
+test('a delayed reflected reply leaves a healthy direct media session open', async t => {
+  const f = await fixture(t, { responseProgressMs: 30 });
+  await f.offer(); await f.connected();
+  await until(() => f.providerEvents.some(event => event.type === 'session.commentary.append'), 'Opening cue missing');
+  await delay(90);
+  assert.equal(f.received('error').length, 0);
+  assert.equal(f.released, 0);
+  f.fromProvider({ type: 'session.output_audio.delta', delta: pcm(1400, 80) });
+  await until(() => f.received('rtc.output').length === 1, 'Later teacher audio remained unobserved');
+});
+
+test('a direct client cannot submit raw microphone audio over the classroom socket', async t => {
+  const f = await fixture(t);
+  await f.offer(); await f.connected();
+  f.send({ type: 'audio', audio: pcm(1900, 100) });
+  await until(() => f.received('error').length > 0, 'Unexpected audio should be rejected');
+  assert.equal(f.providerEvents.some(event => event.type === 'session.input_audio.append'), false);
+  assert.deepEqual(f.transcripts, []);
+});
+
+async function sendOverlappingHarmonics(send: (event: Event) => void, chunks: number) {
+  let firstPhase = 0, secondPhase = 0;
+  for (let chunk = 0; chunk < chunks; chunk++) {
+    const bytes = Buffer.alloc(4800);
+    for (let i = 0; i < 2400; i++) {
+      const seconds = chunk / 10 + i / 24000;
+      firstPhase += 2 * Math.PI * (151 + 12 * Math.sin(seconds * 3)) / 24000;
+      secondPhase += 2 * Math.PI * (251 + 17 * Math.sin(seconds * 4.2)) / 24000;
+      let amplitude = 0;
+      for (let n = 1; n <= 7; n++) amplitude += (Math.sin(n * firstPhase) + Math.sin(n * secondPhase)) / n;
+      bytes.writeInt16LE(Math.round(3800 * amplitude), i * 2);
+    }
+    send({ type: 'session.input_audio.append', audio: bytes.toString('base64') });
+    await delay(100);
+  }
+}
+
+const EnglishReminder = 'let’s try a quieter spot';
+const ChineseReminder = '换个安静一点的地方';
+const isEnvironmentReminder = (event: Event) => event.type === 'session.commentary.append'
+  && (String(event.content).includes(EnglishReminder) || String(event.content).includes(ChineseReminder));
+const environmentRows = (events:unknown[]) => events.map(sanitizeClassroomJournalEntry).filter(entry=>entry.name==='voice_environment');
+
+test('overlapping voices lead to one spoken English reminder, surviving teacher echo and tracking only the matching acknowledgement', async t => {
+  const f = await fixture(t,{language:'english'});
+  await f.offer(); await f.connected();
+  await until(()=>environmentRows(f.journal).some(e=>e.details?.state==='sampled'&&e.details.environmentStats?.windows===0),'No fresh monitor summary');
+  const hints = () => f.providerEvents.filter(isEnvironmentReminder);
+  await sendOverlappingHarmonics(f.fromProvider,32);
+  assert.equal(hints().length,0);
+  await until(()=>environmentRows(f.journal).some(e=>e.details?.state==='candidate'),'No overlap candidate');
+  f.fromProvider({type:'session.output_audio.delta',delta:pcm(3000,100)});
+  await f.barrier();
+  await delay(550);
+  for(let i=0;i<15;i++)f.fromProvider({type:'session.input_audio.append',audio:pcm(0,100)});
+  await until(()=>hints().length===1,'No spoken reminder after the teacher and learner paused');
+  const hint=hints()[0],ack={type:'session.commentary.appended',client_event_id:hint.event_id};
+  assert(String(hint.content).includes(EnglishReminder));
+  f.fromProvider({...ack,client_event_id:'wrong'});
+  f.fromProvider({type:'session.output_audio.delta',delta:pcm(2400,100)});
+  await f.barrier();
+  assert(!environmentRows(f.journal).some(e=>e.details?.state==='provider_acknowledged'));
+  f.fromProvider(ack);f.fromProvider(ack);
+  await until(()=>environmentRows(f.journal).some(e=>e.details?.state==='provider_acknowledged'),'No matched provider ACK');
+  const rows=environmentRows(f.journal),accepted=rows.filter(e=>e.details?.state==='provider_acknowledged');
+  assert.equal(accepted.length,1);assert.equal(accepted[0].details?.environmentReason,'overlapping_voices');
+  const stats=accepted[0].details?.environmentStats;
+  assert(stats&&stats.windows>=stats.overlapWindows&&stats.overlapWindows>0&&stats.candidates===1&&stats.sent===1&&stats.acknowledged===1);
+  assert.equal(accepted[0].correlationId,hint.event_id);
+  assert.equal(accepted[0].details?.playback,undefined);
+  assert.deepEqual(f.transcripts,[]);
+  assert(!JSON.stringify(f.browserEvents).includes(EnglishReminder));
+});
+
+test('continuous overlapping voices without a quiet gap produce one optional Chinese reminder after sustained evidence; mute revokes late receipts', async t => {
+  const f=await fixture(t,{language:'bilingual'});
+  await f.offer();await f.connected();
+  await sendOverlappingHarmonics(f.fromProvider,80);
+  await f.barrier();
+  const hints=f.providerEvents.filter(isEnvironmentReminder);
+  assert.equal(hints.length,1);
+  assert(String(hints[0].content).includes(ChineseReminder));
+  assert.equal(f.received('interrupt').length,0);
+  f.send({type:'mute',muted:true});
+  await f.barrier();await delay(20);
+  f.fromProvider({type:'session.commentary.appended',client_event_id:hints[0].event_id});
+  await f.barrier();
+  assert.equal(environmentRows(f.journal).filter(e=>e.details?.state==='provider_acknowledged').length,0);
+  assert.deepEqual(f.transcripts,[]);
+});
+
+test('sustained broadband noise uses its own reason, then an activity change revokes the reminder receipt', async t=>{
+  const f=await fixture(t,{language:'english'});
+  await f.offer();await f.connected();
+  let seed=15;
+  const bytes=Buffer.alloc(4800);
+  for(let frame=0;frame<44;frame++){
+    for(let sample=0;sample<bytes.length;sample+=2){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      bytes.writeInt16LE(Math.round((seed/4294967296-.5)*26000),sample);
+    }
+    f.fromProvider({type:'session.input_audio.append',audio:bytes.toString('base64')});await delay(100);
+  }
+  for(let frame=0;frame<15;frame++)f.fromProvider({type:'session.input_audio.append',audio:pcm(0,100)});
+  await until(()=>environmentRows(f.journal).some(e=>e.details?.state==='sent'&&e.details.environmentReason==='background_noise'),'Missing broadband noise intervention');
+  const [hint]=f.providerEvents.filter(isEnvironmentReminder);
+  assert(hint);
+  await f.advance();
+  f.fromProvider({type:'session.commentary.appended',client_event_id:hint.event_id});
+  await f.barrier();
+  assert(!environmentRows(f.journal).some(e=>e.details?.state==='provider_acknowledged'));
+});
+
+test('environment audit keeps only bounded aggregate counts and a local event reference',()=>{
+  const entry=sanitizeClassroomJournalEntry({eventKey:'env:1',kind:'connection',status:'recorded',actor:'application',name:'voice_environment',text:'private text',correlationId:'untrusted',details:{state:'sampled',message:'provider content',environmentReason:'identity',environmentStats:{windows:1,overlapWindows:0,noiseWindows:0,candidates:0,sent:0,acknowledged:0,raw:'private samples'}}});
+  assert.deepEqual(entry.details,{state:'sampled'});assert.equal(entry.text,undefined);assert.equal(entry.correlationId,undefined);
+});
+
+test('owner shutdown waits for the pending allocation and its hangup confirmation', async t => {
+  const f = await fixture(t, { delayCreate: true, delayHangup: true });
+  await f.offer();
+  await until(() => f.httpCalls.length === 1, 'Session allocation did not start');
+  let shutDown = false;
+  const close = f.shutdown().then(() => { shutDown = true; });
+  await delay(40);
+  assert.equal(shutDown, false, 'Shutdown abandoned an unresolved allocation');
+  f.allowCreate();
+  await until(() => f.httpCalls.some(path => path.endsWith('/hangup')), 'Late session was not hung up');
+  assert.equal(shutDown, false, 'Shutdown abandoned an unresolved hangup');
+  f.allowHangup();
+  await close;
+  assert.equal(f.released, 1);
+  assert.equal(f.received('rtc.answer').length, 0);
+});
+
+test('an activity change during negotiation invalidates the offer and withholds the old classroom greeting', async t => {
+  const f = await fixture(t, { delayCreate: true });
+  await f.offer();
+  await until(() => f.httpCalls.length === 1, 'Session allocation did not start');
+  await f.advance();
+  f.allowCreate();
+  await until(() => f.httpCalls.some(path => path.endsWith('/hangup')) && f.released === 1, 'Stale session was not retired');
+  assert.equal(f.received('rtc.answer').length, 0);
+  assert.deepEqual(f.started, []);
+  assert.equal(f.providerEvents.some(event => event.type === 'session.commentary.append'), false);
+});
+
+for (const interrupted of [false, true]) test('a direct point needs its own context acknowledgement' +
+    (interrupted ? ' and is superseded by fresh speech' : ' before one spoken cue'), async t => {
+  const f = await fixture(t);
+  await f.offer(); await f.connected();
+  f.point();
+  const isCue = (event: Event) => event.type === 'session.commentary.append' && String(event.content).includes('pointer gesture');
+  const context = () => f.providerEvents.find(event => event.type === 'session.thinking.append' && String(event.content).includes('learnerPoint'));
+  await until(() => f.received('point.result').some(event => event.status === 'accepted') && !!context(), 'Missing confirmed point');
+  const id = context()!.event_id;
+  assert.equal(typeof id, 'string');
+  f.fromProvider({ type: 'session.input_audio.append', audio: pcm(0, 1200) });
+  f.fromProvider({ type: 'session.output_audio.delta', delta: pcm(0, 500) });
+  f.fromProvider({ type: 'session.thinking.appended', client_event_id: 'different-request' });
+  await f.barrier();
+  assert.equal(f.providerEvents.filter(isCue).length, 0);
+  if (interrupted) f.fromProvider({ type: 'session.input_audio.append', audio: pcm(1500, 200) });
+  for (let i = 0; i < 2; i++) f.fromProvider({ type: 'session.thinking.appended', client_event_id: id });
+  f.fromProvider({ type: 'session.input_audio.append', audio: pcm(0, 1200) });
+  f.fromProvider({ type: 'session.output_audio.delta', delta: pcm(0, 500) });
+  await f.barrier();
+  if (!interrupted) await until(() => f.providerEvents.some(isCue), 'Accepted point did not produce its optional response');
+  assert.equal(f.providerEvents.filter(isCue).length, interrupted ? 0 : 1);
+  assert.deepEqual(f.transcripts, []);
+});
+
+for (const delayCreate of [false, true]) test('revocation ends the direct call ' + (delayCreate ? 'while its SDP is pending' : 'after it connects'), async t => {
+  const f = await fixture(t, { delayCreate });
+  await f.offer();
+  await until(() => f.httpCalls.length > 0, 'Expected provider session allocation');
+  if (!delayCreate) await f.connected();
+  await f.revoke();
+  f.allowCreate();
+  await until(() => f.httpCalls.some(path => path.endsWith('/hangup')) && f.released === 1, 'Leased provider session remained active');
+  assert.equal(f.httpCalls.filter(path => path.endsWith('/hangup')).length, 1);
+  if (delayCreate) {
+    assert.equal(f.received('rtc.answer').length, 0);
+    assert.deepEqual(f.started, []);
+  }
+});
+
+test('a Qwen lease still receives relayed microphone PCM when the GPT direct route is enabled', async t => {
+  const f = await fixture(t, { provider: 'qwen' });
+  await until(() => f.received('ready').length > 0, 'Qwen classroom did not become ready');
+  f.send({ type: 'audio', audio: Buffer.alloc(3200).toString('base64') });
+  await until(() => f.providerEvents.some(event => event.type === 'input_audio_buffer.append'), 'Qwen microphone was not relayed');
+  assert.equal(f.received('rtc.start').length, 0);
+  assert.equal(f.legacyConnections, 1);
+  assert.deepEqual(f.httpCalls, []);
+});
+
+for (const mode of ['speech','typed','cancelled'] as const) test('direct topic camera answers require a fresh, acknowledged observation: '+mode,async t=>{
+  const description='A red pencil is visible.';
+  const jpeg=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
+  const f=await fixture(t,{cameraObservation:description});
+  const visibleReplies=()=>f.providerEvents.filter(e=>e.type==='session.commentary.append'&&String(e.content).includes(description));
+  const context=()=>f.providerEvents.find(e=>e.type==='session.thinking.append'&&String(e.content).includes(description));
+  await f.offer();await f.connected();
+  f.send({type:'vision.start',generation:1});
+  f.send({type:'vision.frame',generation:1,sequence:1,image:jpeg});
+  await until(()=>f.received('vision.state').some(e=>e.status==='sharing'),'The provider observation was not accepted');
+  assert.equal(visibleReplies().length,0);
+  assert.equal(context(),undefined,'An unauthored activity must not mention camera observations unsolicited');
+  if(mode==='speech'){
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
+    f.fromProvider({type:'session.input_transcript.delta',delta:'What can you see on my camera?'});
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
+  } else f.send({type:'text',text:'What can you see on my camera?'});
+  await until(()=>!!context(),'An explicit camera question should attach its current visual reference');
+  f.fromProvider({type:'session.thinking.appended',client_event_id:'unrelated-ack'});
+  await f.barrier();
+  assert.equal(visibleReplies().length,0);
+  if(mode==='cancelled'){
+    f.send({type:'vision.stop',generation:1});
+    await until(()=>f.received('vision.state').some(e=>e.status==='off'),'Camera did not stop');
+  }
+  const id=context()!.event_id;
+  for(let i=0;i<2;i++)f.fromProvider({type:'session.thinking.appended',client_event_id:id});
+  await f.barrier();
+  if(mode!=='cancelled')await until(()=>visibleReplies().length>0,'The acknowledged camera question was left unanswered');
+  assert.equal(visibleReplies().length,mode==='cancelled'?0:1);
+  assert.equal(f.providerEvents.some(e=>JSON.stringify(e).includes(jpeg)),false);
+  assert.equal(f.journal.some(e=>JSON.stringify(e).includes(description)),false);
+});

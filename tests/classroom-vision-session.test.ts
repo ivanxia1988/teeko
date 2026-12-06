@@ -1,9 +1,73 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ClassroomVisionSession,decodeClassroomVisionJpeg} from '../lib/server/classroom-vision-session.ts';
-import {ClassroomVisionError,type ClassroomVisionState} from '../lib/classroom-vision';
+import {cameraVisionStatusText,ClassroomVisionError,isClassroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionState} from '../lib/classroom-vision';
 const image=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
 const frame=(generation=1,sequence=1)=>({type:'vision.frame',generation,sequence,image});
+
+function cameraObserverFixture(source?:'board') {
+ let now=10000, sequence=0, generation=1, authorized=true, calls=0, invalidations=0;
+ const states:ClassroomVisionState[]=[], observations:string[]=[];
+ let error:ClassroomVisionErrorCode|null=null;
+ const session=new ClassroomVisionSession({
+  provider:'openai',source,now:()=>now,context:()=>({key:'camera-scope',objective:'Describe a visible object.'}),
+  authorize:async()=>authorized,canSendQwen:()=>false,sendQwen:()=>false,
+  status:value=>states.push(value),sharingChanged:()=>{},invalidated:()=>{invalidations++;},
+  observed:value=>observations.push(value.description),observe:async()=>{
+   calls++;
+   if(error)throw new ClassroomVisionError(error);
+   return {visible:true,description:'A book.'};
+  },
+ });
+ return {
+  session,states,observations,get calls(){return calls;},get invalidations(){return invalidations;},
+  start:()=>session.handle({type:'vision.start',generation}),
+  restart:()=>session.handle({type:'vision.start',generation:++generation}),
+  stop:()=>session.handle({type:'vision.stop',generation}),
+  revoke(){authorized=false;},
+  async next(failure:ClassroomVisionErrorCode|null=null,ms=3000){
+   error=failure;now+=ms;
+   await session.handle(frame(generation,++sequence));await new Promise(resolve=>setImmediate(resolve));
+  },
+ };
+}
+
+test('one lost observation on an established camera discards its reference and waits for a new authorized frame',async t=>{
+ const f=cameraObserverFixture();t.after(()=>f.session.close());await f.start();await f.next();
+ const previouslyInvalidated=f.invalidations;
+ await f.next('vision_timeout');
+ assert.deepEqual(f.states.at(-1),{status:'starting',generation:1,errorCode:'vision_timeout'});
+ assert.equal(f.session.sharing,true);assert.equal(f.invalidations,previouslyInvalidated+1);
+ assert.deepEqual(f.observations,['A book.']);
+ await f.next(null,1000);assert.equal(f.calls,2,'Do not replay the old frame or retry early');
+ await f.next(null,2000);assert.equal(f.states.at(-1)?.status,'sharing');
+ await f.next('vision_result_rejected');assert.equal(f.states.at(-1)?.status,'starting');
+ await f.next('vision_transport');assert.equal(f.states.at(-1)?.errorCode,'vision_transport');
+ assert.equal(f.states.at(-1)?.status,'error');assert.equal(f.session.sharing,false);
+ await f.next();assert.equal(f.calls,5);
+ await f.restart();await f.next();assert.equal(f.states.at(-1)?.status,'sharing');
+});
+
+test('camera recovery still requires frame authorization and an enabled generation',async t=>{
+ for(const action of ['stop','revoke'] as const){
+  const f=cameraObserverFixture();t.after(()=>f.session.close());await f.start();await f.next();await f.next('vision_provider_unavailable');
+  if(action==='stop')await f.stop();else f.revoke();
+  await f.next();assert.equal(f.calls,2);assert.equal(f.states.at(-1)?.status,'off');
+ }
+});
+
+test('provider authentication and initial sharing failure stop immediately, and textbook failures stay independent',async t=>{
+ for(const mode of ['auth','initial','board'] as const){
+  const f=cameraObserverFixture(mode==='board'?'board':undefined);t.after(()=>f.session.close());await f.start();
+  if(mode!=='initial')await f.next();
+  await f.next(mode==='auth'?'vision_authentication':'vision_timeout');
+  assert.equal(f.states.at(-1)?.status,'error');assert.equal(f.session.sharing,false);
+ }
+ assert.equal(isClassroomVisionErrorCode('PRIVATE PROVIDER ERROR'),false);
+ assert.equal(isClassroomVisionErrorCode('vision_timeout'),true);
+ assert.match(cameraVisionStatusText('error','vision_timeout'),/超时/);
+ assert.match(cameraVisionStatusText('starting','vision_timeout'),/下一帧/);
+});
 function fixture(provider:'qwen'|'openai'='qwen'){
  let now=10000,key='class:1:0',audio=true,observations=0,resolve!:(value:{visible:boolean;description:string})=>void;
  const statuses:unknown[]=[],images:string[]=[],notes:string[]=[];

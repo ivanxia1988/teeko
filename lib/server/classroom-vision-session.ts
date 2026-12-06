@@ -1,4 +1,4 @@
-import {CLASSROOM_VISION_MAX_BASE64,CLASSROOM_VISION_MAX_WIDTH,CLASSROOM_VISION_MAX_HEIGHT,CLASSROOM_VISION_OPENAI_INTERVAL_MS,classroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
+import {CLASSROOM_VISION_MAX_BASE64,CLASSROOM_VISION_MAX_WIDTH,CLASSROOM_VISION_MAX_HEIGHT,CLASSROOM_VISION_OPENAI_INTERVAL_MS,ClassroomVisionError,classroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
 
 /** Header inspection only; the provider decodes bounded JPEG, never arbitrary URLs or files. */
 export function decodeClassroomVisionJpeg(image:unknown):{width:number;height:number}|null{
@@ -33,12 +33,16 @@ type Dependencies={
 const integer=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>0&&Number(value)<=2_000_000_000;
 const keys=(value:Record<string,unknown>,allowed:string[])=>Object.keys(value).length===allowed.length&&Object.keys(value).every(key=>allowed.includes(key));
 const OBSERVATION_TTL=8000;
+const recoverableFrameErrors:ReadonlySet<ClassroomVisionErrorCode>=new Set([
+ 'vision_timeout','vision_transport','vision_rate_limited','vision_provider_unavailable','vision_result_invalid','vision_result_rejected',
+]);
 export type ClassroomVisionReceipt={generation:number;receivedAtMs:number;expiresAtMs:number};
 
 /** One authenticated connection owns image routing; no image or observation is persisted. */
 export class ClassroomVisionSession{
  private active=false;private closed=false;private generation=0;private sequence=0;
  private lastFrameAt=-Infinity;private lastSentAt=-Infinity;private nextObservationAt=-Infinity;private firstObservation=true;
+ private waitingForFreshFrame=false;
  private request:AbortController|null=null;private expiry:ReturnType<typeof setTimeout>|null=null;
  private frameRetry:ReturnType<typeof setTimeout>|null=null;
  private readonly now:()=>number;
@@ -52,7 +56,7 @@ export class ClassroomVisionSession{
   if(this.closed)return;
   if(raw.type==='vision.start'){
    if(!keys(raw,['type','generation'])||!integer(raw.generation)||raw.generation<=this.generation)return;
-   this.clear();this.deps.invalidated?.();this.generation=raw.generation;this.sequence=0;this.firstObservation=true;
+   this.clear();this.deps.invalidated?.();this.generation=raw.generation;this.sequence=0;this.firstObservation=true;this.waitingForFreshFrame=false;
    if(this.deps.provider==='grok'||this.deps.provider==='openai'&&!this.deps.observe){this.off('unavailable','视觉服务暂不可用，仍可语音上课。','vision_unavailable');return;}
    this.active=true;this.deps.sharingChanged(true);this.publish('starting');return;
   }
@@ -96,11 +100,24 @@ export class ClassroomVisionSession{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=OBSERVATION_TTL)return;
    if(!authorized){this.off('off',undefined,'vision_authorization');return;}
    if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300){this.failure('vision_result_invalid');return;}
-   const first=this.firstObservation;this.firstObservation=false;
+   const first=this.firstObservation;this.firstObservation=false;this.waitingForFreshFrame=false;
    this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs:receivedAt+OBSERVATION_TTL});this.publish('sharing');
    if(this.expiry)clearTimeout(this.expiry);
    this.expiry=setTimeout(()=>{this.expiry=null;if(!this.closed&&this.active&&generation===this.generation){this.deps.invalidated?.();this.publish('starting');}},Math.max(0,OBSERVATION_TTL-(this.now()-receivedAt)));this.expiry.unref?.();
-  }).catch(error=>{if(!controller.signal.aborted&&!this.closed&&this.active&&generation===this.generation&&context.key===this.deps.context().key)this.failure(classroomVisionErrorCode(error));}).finally(()=>{if(this.request===controller)this.request=null;});
+  }).catch(error=>{
+   if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key)return;
+   const code=classroomVisionErrorCode(error);
+   // Permit one new sampled camera frame after an established share loses an
+   // observation. An expired or rejected description is never delivered or replayed.
+   if(this.deps.source!=='board'&&!this.firstObservation&&!this.waitingForFreshFrame&&
+      error instanceof ClassroomVisionError&&recoverableFrameErrors.has(code)){
+    this.waitingForFreshFrame=true;
+    this.nextObservationAt=this.now()+CLASSROOM_VISION_OPENAI_INTERVAL_MS;
+    if(this.expiry)clearTimeout(this.expiry);this.expiry=null;
+    this.deps.invalidated?.();this.publish('starting',undefined,code);return;
+   }
+   this.failure(code);
+  }).finally(()=>{if(this.request===controller)this.request=null;});
   };
   await processFrame();
  }
