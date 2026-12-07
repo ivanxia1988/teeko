@@ -14,7 +14,7 @@ test('published topics have matching public material and only voice activities',
   const card=TOPIC_CATALOG.find(item=>item.id===course.id);assert(card);assert.equal(card.title,course.title);
   assert.equal(card.coverImage,`/topic-assets/${course.id}-cover.webp`);
   assert.deepEqual([card.preview.image,card.preview.width,card.preview.height],[card.coverImage,1536,1024]);
-  assert.equal(course.pages[0].image,originalSlides.get(course.id));assert.equal(course.version,'1');
+  assert.equal(course.pages[0].image,originalSlides.get(course.id));assert.equal(course.version,course.id==='topic-robot'?'2':'1');
   assert(course.steps.every(step=>step.kind!=='select'&&step.reading&&step.expected===null));
   assert(course.steps.every(step=>step.reading!.teacherNotes.startsWith('Voice only.')));
   assert(course.steps.every(step=>course.pages.some(page=>page.id===step.pageId)));

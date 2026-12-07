@@ -19,3 +19,13 @@
 - `node --import tsx --test tests/classroom-environment-monitor.test.ts tests/classroom-direct-sockets.test.ts tests/classroom-vision-session.test.ts` 检查检测、发声指令、独立回执和画面恢复。
 - `node tests/manual/classroom-direct-browser.mjs` 用 Chromium 中两个 WebRTC 端点的合成音轨检查 WebRTC 协商、播放、静音和清理。
 - 本次真实 GPT Live 1.1 短会话分别输入合成重叠音和宽带噪声。两次都收到对应提醒回执，模型输出文字包含安静处建议，浏览器远端播放电平有声。后一轮在 4.25 秒噪声结束后约 1.25 秒送出提醒。合成测试没有测量家庭环境中的检出率或孩子的插话体验。
+
+## 8091 整套产品基线
+
+本分支使用本机 8091 的源码快照，包括主题目录、教材预览、师生音量和课后信。
+
+## 开课设置返回 503
+
+公开目录和开课设置分别读取数据。2026-12-07 在本地复现了目录正常、登录后开课设置和课堂历史同时返回 503 的情况。旧验收库的 `robot-reading@1` 和 `topic-robot@1` 已有课堂引用，但它们的教案与原先使用相同版本号的新版源码不同。课堂初始化因此触发了已发布教材的不可变校验。
+
+新版机器人教材分别按 `robot-reading@2` 和 `topic-robot@2` 写入。老课堂继续按原来的课程 ID 和版本读取。验证本地服务时同时检查 `/api/v1/classroom-options` 和 `/api/v1/topics/history?pageSize=1`。匿名请求应返回 401，已登录请求应返回 200。完整开课验证还要在浏览器中点击开始上课，确认创建课堂、建立直连和收到老师音轨。

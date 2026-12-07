@@ -11,7 +11,7 @@ function step(id:string,pageId:string,phase:ReadingActivity['phase'],english:str
 const robot=TOPIC_CATALOG[0],picnic=TOPIC_CATALOG[1];
 const robotPassage=ROBOT_READING_COURSE.steps[2].reading!.passage;
 export const TOPIC_ROBOT_COURSE:PublishedCourse={
- id:robot.id,version:'1',title:robot.title,subtitle:robot.subtitle,description:robot.description,durationMinutes:robot.durationMinutes,sessionLimitSeconds:1200,
+ id:robot.id,version:'2',title:robot.title,subtitle:robot.subtitle,description:robot.description,durationMinutes:robot.durationMinutes,sessionLimitSeconds:1200,
  objectives:robot.objectives,words:robot.words,reading:ROBOT_READING_COURSE.reading,
  pages:structuredClone(ROBOT_READING_COURSE.pages.slice(0,2)),
  steps:[

@@ -1,11 +1,11 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {Pool} from 'pg';
 import {ClassroomService,DEFAULT_CLASSROOM_PREFERENCES} from '../lib/server/classroom-service';
-import {publishTrialCourses} from '../lib/server/course-catalog';
+import {publishTrialCourses,ROBOT_READING_COURSE} from '../lib/server/course-catalog';
 import {loadTopicContent} from '../lib/server/topic-content';
 import {TOPIC_ROBOT_COURSE} from '../lib/server/topic-courses';
 import {TOPIC_CATALOG,topicHistoryResponseSchema} from '../lib/topic-learning';
@@ -13,18 +13,20 @@ import {teacherConfig} from './teacher-runtime-fixture';
 
 const database=process.env.TEST_DATABASE_URL;
 if(database){const url=new URL(database);if(!['127.0.0.1','localhost','[::1]'].includes(url.hostname)||!/test/.test(url.pathname))throw new Error('A loopback disposable test database is required.');}
-async function fixture(t:TestContext){
+async function addLearner(pool:Pool){
+ const id=randomUUID();
+ await pool.query("INSERT INTO teeko_accounts(id,email,password_hash,consent_version,consented_at,created_at) VALUES($1,$2,'synthetic','v1',now(),now())",[id,`${id}@example.test`]);
+ await pool.query("INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at) VALUES($1,'Test learner','10–11','unsure',now())",[id]);
+ return id;
+}
+async function fixture(t:TestContext,seedCourses:(pool:Pool)=>Promise<void>=publishTrialCourses){
  const admin=new Pool({connectionString:database}),schema=`topic_classroom_test_${randomUUID().replaceAll('-','')}`;
  await admin.query(`CREATE SCHEMA ${schema}`);
  const pool=new Pool({connectionString:database,options:`-c search_path=${schema},public`});
  t.after(async()=>{await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
  for(const file of ['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0006_classroom_journal.sql','0007_classroom_notes.sql'])await pool.query(await readFile(new URL(`../db/migrations/${file}`,import.meta.url),'utf8'));
- await publishTrialCourses(pool);
- const owner=randomUUID(),other=randomUUID();
- for(const id of [owner,other]){
-  await pool.query("INSERT INTO teeko_accounts(id,email,password_hash,consent_version,consented_at,created_at) VALUES($1,$2,'synthetic','v1',now(),now())",[id,`${id}@example.test`]);
-  await pool.query("INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at) VALUES($1,'Test learner','10–11','unsure',now())",[id]);
- }
+ await seedCourses(pool);
+ const owner=await addLearner(pool),other=await addLearner(pool);
  let clock=new Date('2026-11-21T00:00:00Z');
  const service=new ClassroomService(pool,{now:()=>new Date(clock)});
  return{pool,owner,other,service,advance:()=>{clock=new Date(clock.getTime()+1000);}};
@@ -55,6 +57,30 @@ test('topic letters use bounded recorded learner evidence only for an ended owne
  const legacy=await service.create(owner,'picnic');
  await service.action(owner,legacy.id,{eventId:randomUUID(),expectedRevision:legacy.revision,type:'end'});
  await assert.rejects(service.topicLetterEvidence(owner,legacy.id),{code:'NOT_FOUND'});
+});
+
+test('publishing both robot revisions preserves existing v1 classrooms and opens v2 for new learners',{skip:!database},async t=>{
+ const current=[ROBOT_READING_COURSE,TOPIC_ROBOT_COURSE];
+ const previous=current.map(course=>({...course,version:'1',steps:course.steps.map((step,i)=>i===0?{...step,english:'This is the original v1 opening.'}:step)}));
+ const {pool,service,owner,other}=await fixture(t,async pool=>{
+  for(const course of previous){
+   const manifest=JSON.stringify(course),checksum=createHash('sha256').update(manifest).digest('hex');
+   await pool.query('INSERT INTO teeko_courses(id,version,manifest,checksum) VALUES($1,$2,$3,$4)',[course.id,course.version,manifest,checksum]);
+  }
+ });
+ const oldClassrooms=await Promise.all(previous.map((course,i)=>service.create([owner,other][i],course.id)));
+ await publishTrialCourses(pool);
+ await publishTrialCourses(pool);
+ for(const [i,course] of current.entries()){
+  const old=await service.get([owner,other][i],oldClassrooms[i].id);
+  assert.deepEqual(old.course,previous[i]);
+  const fresh=await service.create(await addLearner(pool),course.id);
+  assert.equal(fresh.course.version,'2');
+  assert.deepEqual(fresh.course,course);
+  await assert.rejects(publishTrialCourses(pool,[{...course,description:'Conflicting release using the same version.'}]),/immutable/);
+  const {rows}=await pool.query('SELECT manifest FROM teeko_courses WHERE id=$1 ORDER BY version',[course.id]);
+  assert.deepEqual(rows.map(row=>row.manifest),[previous[i],course]);
+ }
 });
 
 test('topic warmup holds the first completed exchange and counts each valid input once',{skip:!database},async t=>{

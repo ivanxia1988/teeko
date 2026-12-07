@@ -15,7 +15,7 @@ const getCourse=()=>{
 const normalized=(value:string)=>value.replace(/\s+/g,' ').trim();
 
 test('robot reading is a separate versioned twenty-minute course with eight ungraded stages',()=>{
- const course=getCourse();assert.equal(course.id,'robot-reading');assert.equal(course.version,'1');assert.equal(course.durationMinutes,20);assert.equal(course.sessionLimitSeconds,1200);
+ const course=getCourse();assert.equal(course.id,'robot-reading');assert.equal(course.version,'2');assert.equal(course.durationMinutes,20);assert.equal(course.sessionLimitSeconds,1200);
  assert.equal(course.pages.length,5);assert.equal(course.steps.length,8);
  assert.deepEqual(course.steps.map(step=>step.id),['predict','prediction-clue','read-capabilities','read-wings','flexible-design','robot-mission','robot-retell','robot-chat']);
  assert(course.steps.every(step=>step.targetId===null&&step.expected===null));
@@ -63,6 +63,6 @@ test('the existing course publisher inserts the robot revision and verifies all 
   if(sql.startsWith('INSERT')){writes.push({id,version,manifest,checksum});if(!checksums.has(key))checksums.set(key,checksum);return{rows:[]};}
   return{rows:checksums.has(key)?[{checksum:checksums.get(key)}]:[]};
  }} as unknown as Pool;
- await catalog.publishTrialCourses(pool);assert.deepEqual(writes.map(write=>`${write.id}:${write.version}`),['picnic:1','picnic:2','robot-reading:1','topic-robot:1','topic-picnic:1']);
+ await catalog.publishTrialCourses(pool);assert.deepEqual(writes.map(write=>`${write.id}:${write.version}`),['picnic:1','picnic:2','robot-reading:2','topic-robot:2','topic-picnic:1']);
  const robot=writes.find(write=>write.id==='robot-reading')!;assert.equal(JSON.parse(robot.manifest).steps.length,8);assert.equal(robot.checksum,createHash('sha256').update(robot.manifest).digest('hex'));
 });

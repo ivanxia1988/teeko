@@ -12,7 +12,7 @@ const reference=(phase:NonNullable<LessonStep['reading']>['phase'],passage:strin
 
 /** Original teaching copy, diagrams and activities, with a linked news source. */
 export const ROBOT_READING_COURSE:PublishedCourse={
- id:'robot-reading',version:'1',title:'会飞又会游的机器人',subtitle:'A robot that flies and swims',
+ id:'robot-reading',version:'2',title:'会飞又会游的机器人',subtitle:'A robot that flies and swims',
  description:'读一句改写的英语教材，找找翅膀的设计线索，再提出自己的机器人任务。',durationMinutes:20,sessionLimitSeconds:1200,
  words:['robot','wings','transition','flexible','mission'],objectives:['读懂机器人在空中和水中的运动','从图文中寻找设计线索','表达自己的机器人任务或问题'],
  reading:{sourceTitle:'Robot Inspired By Diving Birds Can Fly And Swim',sourceUrl:'https://www.dogonews.com/2026/11/5/robot-inspired-by-diving-birds-can-fly-and-swim',attribution:'Original Teeko teaching text, diagrams and activities. Inspired by DOGOnews reporting.'},

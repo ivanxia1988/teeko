@@ -19,8 +19,12 @@ export const LIVE_ROBOT_HIGHLIGHT_TOOL = {
   },
 } as const;
 
+export function supportsRobotHighlightCourse(course: PublishedCourse): boolean {
+  return course.id === 'topic-robot' && (course.version === '1' || course.version === '2');
+}
+
 export function canHighlightRobotWings(course: PublishedCourse, stepIndex: number): boolean {
-  if (course.id !== 'topic-robot' || course.version !== '1') return false;
+  if (!supportsRobotHighlightCourse(course)) return false;
   const step = course.steps[stepIndex];
   if (!step || step.pageId !== 'robot-predict' || !['robot-welcome', 'robot-clues'].includes(step.id)) return false;
   return course.pages.some(page => page.id === step.pageId && page.objects.some(object => object.id === WINGS));

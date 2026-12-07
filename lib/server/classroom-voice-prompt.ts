@@ -6,7 +6,7 @@ import {spokenUpdate} from '../live-agent';
 import {DEFAULT_GPT_LIVE_MODEL, LEGACY_GPT_LIVE_MODEL} from '../live-model';
 import type {FrozenTeacherConfig} from '../teacher-agent';
 import {buildTeacherInstructions, readTeachingState, topicWarmupRemaining, type TeacherTeachingState} from '../teacher-instructions';
-import {liveHighlightDelegation} from './classroom-live-highlight';
+import {liveHighlightDelegation, supportsRobotHighlightCourse} from './classroom-live-highlight';
 
 function topicPageGuidance(snapshot: ClassroomSnapshot): string | undefined {
   const { course, stepIndex } = snapshot;
@@ -57,7 +57,7 @@ export function packagedTopicEntryCue(snapshot: ClassroomSnapshot, opening = fal
 export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: string, teacher: FrozenTeacherConfig | null, state?: TeacherTeachingState) {
   const step = snapshot.course.steps[snapshot.stepIndex];
   const robotTools = snapshot.preferences.provider === 'openai' && [DEFAULT_GPT_LIVE_MODEL, LEGACY_GPT_LIVE_MODEL].includes(model) &&
-    snapshot.course.id === 'topic-robot' && snapshot.course.version === '1';
+    supportsRobotHighlightCourse(snapshot.course);
   const instructions = buildTeacherInstructions(snapshot, teacher, state);
   const navigation = topicPageGuidance(snapshot);
   const warming=topicWarmupRemaining(snapshot,state??readTeachingState({},snapshot.profile.level))>0;
