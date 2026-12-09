@@ -9,6 +9,9 @@ import {once} from 'node:events';
 import {build} from 'esbuild';
 
 async function exercise(ClassroomVoiceClient, ClassroomGptDirectMedia) {
+  // Grant access to the synthetic device so Chrome exposes usable local ICE candidates.
+  const permission = await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+  permission.getTracks().forEach(track => track.stop());
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const until = async (predicate, label) => {
     const deadline = performance.now() + 8000;
@@ -68,12 +71,14 @@ async function exercise(ClassroomVoiceClient, ClassroomGptDirectMedia) {
       if (event.type === 'ping') queueMicrotask(() => signal({type: 'pong', nonce: event.nonce}));
     },
   };
+  const replacement = tone(725);
+  let opens = 0;
   const client = new ClassroomVoiceClient({
     classroomId: 'synthetic', provider: 'openai', directOpenAI: true, onSnapshot() {}, onError() {},
     onState(state) { states.push(state); }, onFailure(error) { errorCode = error.code; },
     onLevel(role, level) { if (role === 'teacher' && level > .03) teacherHeard = true; },
   }, {
-    media: async () => mic.stream, socket: () => socket,
+    media: async () => ++opens === 1 ? mic.stream : replacement.stream, socket: () => socket,
     directMedia: callbacks => new ClassroomGptDirectMedia(callbacks, {
       peer: () => localPeer, player: () => player, context: () => new AudioContext(),
     }),
@@ -103,10 +108,16 @@ async function exercise(ClassroomVoiceClient, ClassroomGptDirectMedia) {
     await until(() => heardAtPeer() < 3, 'mute at receiving peer');
     client.setMuted(false);
     await until(() => micTrack.enabled && heardAtPeer() > 12, 'unmute at receiving peer');
+    micTrack.stop();
+    micTrack.dispatchEvent(new Event('ended'));
+    const newTrack = replacement.stream.getAudioTracks()[0];
+    await until(() => localPeer.getSenders().some(s => s.track === newTrack) && newTrack.enabled && heardAtPeer() > 12, 'audio after device loss');
+    check(opens === 2 && sent.filter(e => e.type === 'rtc.offer').length === 1, 'same call after input replacement');
     client.dispose();
+    check(newTrack.readyState === 'ended', 'release replacement');
     check(micTrack.readyState === 'ended' && localPeer.connectionState === 'closed' && player.srcObject === null, 'resource release');
     check(!errorCode && !sent.some(event => event.type === 'audio'), 'control traffic');
-    return {ok:true, checks:['ICE and SDP','microphone gate','bidirectional RTP','playback acknowledgment','remote mute and unmute','closed tracks and peer']};
+    return {ok:true, checks:['ICE and SDP','microphone gate','bidirectional RTP','playback acknowledgment','remote mute and unmute','audio after microphone disconnect','closed tracks and peer']};
   } finally {
     client.dispose();
     source?.disconnect();
@@ -150,7 +161,7 @@ try {
   const url = `http://127.0.0.1:${server.address().port}/`;
   browser = spawn(chrome, [`--user-data-dir=${profile}`, '--headless=new','--autoplay-policy=no-user-gesture-required',
     '--no-proxy-server','--mute-audio','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-sync',
-    '--disable-features=WebRtcHideLocalIpsWithMdns','--disable-extensions','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1',url], {stdio:'ignore'});
+    '--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--disable-features=WebRtcHideLocalIpsWithMdns','--disable-extensions','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1',url], {stdio:'ignore'});
   exitPromise = once(browser,'exit').catch(() => {});
   browser.on('error',reject);
   browser.once('exit',() => reject(new Error('browser exited before completing smoke')));

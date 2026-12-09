@@ -23,6 +23,7 @@ import type {ClassroomBoardInput} from '../../lib/classroom-board';
 import type {ClassroomVisionState} from '../../lib/classroom-vision';
 import {useClassroomDiagnosticEntry} from './classroom-diagnostic-entry';
 import type {ClassroomVoiceFailure} from '../../lib/classroom-voice-errors';
+import {requestClassroomMicrophone} from '../../lib/classroom-microphone';
 import type {ClassroomVoiceClientOptions} from '../../lib/classroom-voice-client';
 import type {ClassroomConnectionQuality} from '../../lib/classroom-connection';
 import { AccountRequestError, accountRequest, errorMessage } from './account-request';
@@ -45,7 +46,7 @@ export async function checkClassroomMicrophone(onLevel:(level:number)=>void,sign
  try{
   // Safari requires WebAudio activation within the check button's synchronous gesture.
   context=new AudioContext();const resuming=context.resume();
-  const media=navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false}).then(stream=>{
+  const media=requestClassroomMicrophone().then(stream=>{
    if(finished||signal.aborted){stream.getTracks().forEach(track=>track.stop());return null;}
    capture.stream=stream;return stream;
   });

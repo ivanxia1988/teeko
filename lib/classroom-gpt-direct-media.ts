@@ -10,6 +10,7 @@ export type DirectMediaCallbacks = {
 
 export type ClassroomDirectMedia = {
   offer(stream: MediaStream): Promise<string>;
+  replaceMicrophone(stream: MediaStream): Promise<void>;
   answer(sdp: string): Promise<void>;
   activate(): void;
   rtt(): Promise<number | null>;
@@ -32,6 +33,7 @@ const defaults: Dependencies = {
 export class ClassroomGptDirectMedia implements ClassroomDirectMedia {
   private readonly peer: RTCPeerConnection;
   private readonly player: HTMLAudioElement;
+  private sender: RTCRtpSender | null = null;
   private eventsChannel: RTCDataChannel | null = null;
   private readonly context: AudioContext | null;
   private readonly meters = new Map<'child' | 'teacher', { node: MediaStreamAudioSourceNode; analyser: AnalyserNode; samples: Uint8Array<ArrayBuffer> }>();
@@ -109,7 +111,7 @@ export class ClassroomGptDirectMedia implements ClassroomDirectMedia {
   async offer(stream: MediaStream) {
     const tracks = stream.getAudioTracks();
     if (tracks.length !== 1 || this.closed) throw new Error('audio_track_unavailable');
-    this.peer.addTrack(tracks[0], stream);
+    this.sender = this.peer.addTrack(tracks[0], stream);
     // Live uses the events channel in SDP; all application commands use the authenticated sideband.
     this.eventsChannel = this.peer.createDataChannel('oai-events');
     this.meter('child', stream);
@@ -129,6 +131,13 @@ export class ClassroomGptDirectMedia implements ClassroomDirectMedia {
     const sdp = this.peer.localDescription?.sdp;
     if (this.closed || !isGptDirectAudioSdp(sdp)) throw new Error('offer_unavailable');
     return sdp;
+  }
+
+  async replaceMicrophone(stream: MediaStream) {
+    const track = stream.getAudioTracks()[0];
+    if (this.closed || !this.sender || !track) throw new Error('audio_track_unavailable');
+    await this.sender.replaceTrack(track);
+    if (!this.closed) this.meter('child', stream);
   }
 
   async answer(sdp: string) {

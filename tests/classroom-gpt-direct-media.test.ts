@@ -14,14 +14,14 @@ function controlled<T>() {
   return { promise, resolve };
 }
 
-function clientFixture(usePrepared = false) {
+function clientFixture(usePrepared = false, replacement?: Promise<MediaStream>) {
   const sent: Record<string, unknown>[] = [], states: string[] = [], errors: string[] = [];
   const offers = controlled<string>(), answers = controlled<void>();
   let callbacks!: DirectMediaCallbacks;
   const snapshots: ClassroomSnapshot[] = [];
   const preparedContext = {} as AudioContext;
   let now = 0, requests = 0, stops = 0, closes = 0, activations = 0, relays = 0;
-  const track = { enabled: true, stop: () => { stops++; } };
+  const track = { enabled: true, onended: null as (() => void) | null, stop: () => { stops++; } };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream;
   const socket = {
     readyState: 1, bufferedAmount: 0, onmessage: null as ((event: { data: string }) => void) | null,
@@ -33,7 +33,7 @@ function clientFixture(usePrepared = false) {
     classroomId: 'lesson', provider: 'openai', directOpenAI: true,
     onState: state => states.push(state), onLevel() {}, onSnapshot: s => snapshots.push(s), onError: text => errors.push(text),
   }, {
-    origin: () => 'https://classroom.example', now: () => now, media: async () => { requests++; return stream; },
+    origin: () => 'https://classroom.example', now: () => now, media: async () => { requests++; return replacement && requests > 1 ? replacement : stream; },
     socket: () => socket as unknown as WebSocket,
     audio() { relays++; throw new Error('unexpected PCM'); },
     directMedia(events, context) {
@@ -42,6 +42,7 @@ function clientFixture(usePrepared = false) {
       return {
         offer: async input => { assert.equal(input, stream); return offers.promise; },
         answer: async sdp => { assert(sdp.startsWith('v=0')); await answers.promise; },
+        replaceMicrophone: async stream => { assert.equal(stream.getAudioTracks()[0].enabled, false); },
         activate: () => { activations++; }, rtt: async () => 100,
         close: () => { closes++; },
       };
@@ -67,6 +68,31 @@ function clientFixture(usePrepared = false) {
   }
   return { client, connect, emit, snapshots, requests:()=>requests, offers, sent, states, track, errors, socket, media: () => callbacks, advance: (ms: number) => { now += ms; }, counts: () => ({ stops, closes, activations, relays }) };
 }
+
+test('an ended direct microphone rejoins the same call and respects mute and disposal', async () => {
+  for (const dispose of [false, true]) {
+    const next = controlled<MediaStream>();
+    const f = clientFixture(false, next.promise);
+    await f.connect();
+    f.client.setMuted(true);
+    f.track.onended!();
+    if (dispose) f.client.dispose();
+    let stopped = false;
+    const track = { enabled: true, readyState: 'live', stop() { stopped = true; } };
+    next.resolve({ getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream);
+    await tick();
+    assert.equal(f.requests(), 2);
+    assert.equal(stopped, dispose);
+    if (!dispose) {
+      assert.equal(track.enabled, false);
+      f.client.setMuted(false);
+      assert.equal(track.enabled, true);
+      assert.equal(f.sent.filter(e => e.type === 'rtc.offer').length, 1);
+      f.client.dispose();
+      assert.ok(stopped);
+    }
+  }
+});
 
 test('formal GPT protects the microphone until both sideband and direct media are ready and never opens PCM', async () => {
   const f = clientFixture();

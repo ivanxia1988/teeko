@@ -1,3 +1,5 @@
+import { requestClassroomMicrophone } from './classroom-microphone';
+export { requestClassroomMicrophone } from './classroom-microphone';
 import { isGptDirectAudioSdp } from './classroom-gpt-direct-sdp';
 import { ClassroomGptDirectMedia, type ClassroomDirectMedia, type DirectMediaCallbacks } from './classroom-gpt-direct-media';
 import type {ClassroomBoardInput} from './classroom-board';
@@ -23,11 +25,6 @@ const RECOVERY_NOTICE='语音连接正在恢复，请稍等片刻，再继续说
 
 type VoiceState = 'connecting' | 'connected' | 'closed' | 'error';
 export type ClassroomVoiceStart = { audioContext: AudioContext; stream: MediaStream };
-export function requestClassroomMicrophone(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法使用麦克风，请使用 HTTPS 或本机页面。');
-  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
-}
-
 export function microphoneStartError(failure: unknown): Error {
   if (failure instanceof Error) {
     if (failure.name === 'NotAllowedError' || failure.name === 'SecurityError') return new Error('请允许浏览器使用麦克风，再试一次。');
@@ -239,6 +236,7 @@ export class ClassroomVoiceClient {
         if (event.transport === 'webrtc_direct' || event.inputSampleRate !== (this.options.provider === 'qwen' ? 16000 : 24000) || event.outputSampleRate !== 24000) { this.fail('语音采样配置不一致，请重新连接。', 'invalid_audio'); return; }
       }
       this.ready = true;
+      if (this.direct && this.stream) this.watchDirectInput(this.stream);
       try {
         if (this.audio) await this.audio.startCapture(this.stream!);
         if (this.stopped) return;
@@ -472,6 +470,42 @@ export class ClassroomVoiceClient {
     this.playbackState = { running: true, audiblePending: (this.playbackId > 0 && !this.directOutputHeard) || now - this.directQuietSince < 500 };
     this.reportPlayback();
   }
+  private watchDirectInput(stream: MediaStream) {
+    const track = stream.getAudioTracks()[0];
+    if (!track) return;
+    const ended = () => {
+      track.onended = null;
+      void this.restoreDirectInput(stream);
+    };
+    if (track.readyState === 'ended') ended();
+    else track.onended = ended;
+  }
+
+  private async restoreDirectInput(previous: MediaStream) {
+    const direct = this.direct;
+    if (this.stopped || !direct || this.stream !== previous) return;
+    let next: MediaStream | undefined;
+    try {
+      next = await this.dependencies.media();
+      if (this.stopped || this.stream !== previous) return;
+      const track = next.getAudioTracks()[0];
+      if (!track) throw new Error('audio_track_unavailable');
+      track.enabled = false;
+      await direct.replaceMicrophone(next);
+      if (this.stopped || this.stream !== previous) return;
+      if (track.readyState === 'ended') throw new Error('audio_track_unavailable');
+      previous.getTracks().forEach(t => t.stop());
+      this.stream = next;
+      track.enabled = !this.muted;
+      this.watchDirectInput(next);
+      next = undefined;
+    } catch {
+      if (!this.stopped) this.directFailure('audio_capture_failed');
+    } finally {
+      next?.getTracks().forEach(t => t.stop());
+    }
+  }
+
   private directFailure(code: ClassroomVoiceErrorCode) {
     const failure = classroomVoiceFailure(code);
     this.fail(failure.message, failure.code);
@@ -486,6 +520,7 @@ export class ClassroomVoiceClient {
     this.stopVision();
     if (this.startup) clearTimeout(this.startup); this.startup = null;
     this.stopBoard();this.ready = false;
+    if (this.direct) this.stream?.getAudioTracks().forEach(track => { track.onended = null; });
     this.stream?.getTracks().forEach(track => track.stop()); this.stream = null;
     if (this.prepared) {
       this.prepared.stream.getTracks().forEach(track => track.stop());
