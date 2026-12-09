@@ -111,7 +111,7 @@ test('GPT Live receives one usable teacher phrase for each authored mark on the 
   assert.deepEqual(following.speechMarkGuidance, []);
 });
 
-for (const version of ['1', '2']) test(`robot v${version} warms up before its dedicated highlight teaching cue`, () => {
+for (const version of ['1', '2', '3']) test(`robot v${version} warms up before its dedicated highlight teaching cue`, () => {
   const fixture = teacherSnapshot({ course: {...TOPIC_ROBOT_COURSE, version}, stepIndex: 0 });
   const snapshot = { ...fixture, preferences: { ...fixture.preferences, provider: 'openai' as const } };
   for (const model of ['gpt-live-1', 'gpt-live-1.1']) {
@@ -124,7 +124,7 @@ for (const version of ['1', '2']) test(`robot v${version} warms up before its de
 });
 
 test('an unknown robot course version does not enable the dedicated GPT highlight policy', () => {
-  const fixture = teacherSnapshot({course: {...TOPIC_ROBOT_COURSE, version: '3'}, stepIndex: 0});
+  const fixture = teacherSnapshot({course: {...TOPIC_ROBOT_COURSE, version: '4'}, stepIndex: 0});
   const snapshot = {...fixture, preferences: {...fixture.preferences, provider: 'openai' as const}};
   const prompt = buildClassroomVoicePrompt(snapshot, 'gpt-live-1.1', null);
   assert.equal(prompt.highlightModel, null);

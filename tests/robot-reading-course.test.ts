@@ -63,6 +63,6 @@ test('the existing course publisher inserts the robot revision and verifies all 
   if(sql.startsWith('INSERT')){writes.push({id,version,manifest,checksum});if(!checksums.has(key))checksums.set(key,checksum);return{rows:[]};}
   return{rows:checksums.has(key)?[{checksum:checksums.get(key)}]:[]};
  }} as unknown as Pool;
- await catalog.publishTrialCourses(pool);assert.deepEqual(writes.map(write=>`${write.id}:${write.version}`),['picnic:1','picnic:2','robot-reading:2','topic-robot:2','topic-picnic:1']);
+ await catalog.publishTrialCourses(pool);assert.deepEqual(writes.map(write=>`${write.id}:${write.version}`),['picnic:1','picnic:2','robot-reading:2','topic-robot:3','topic-picnic:1']);
  const robot=writes.find(write=>write.id==='robot-reading')!;assert.equal(JSON.parse(robot.manifest).steps.length,8);assert.equal(robot.checksum,createHash('sha256').update(robot.manifest).digest('hex'));
 });

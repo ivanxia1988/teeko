@@ -2,6 +2,8 @@
 
 Grok 把一份素材加工成课程包，通过 Teeko 教材 MCP 上传、校验并发布。第一轮选一个主题、做两页、测试一次口头翻页。可参考[两页纸飞机样例](drafts/paper-glider/1/course.json)和[鲸鱼课 v2 样例](drafts/whale-snot-drones/2/course.json)。
 
+选题、配图和追问可参考[从一个值得讨论的问题开始做教材](../docs/course-authoring-method.md)，内含机器人课样例与试教验收表。
+
 ## 1. 交付一个课程文件夹
 
 ```text

@@ -36,10 +36,11 @@ test('topic prompt preview only reads a published topic for an allowed signed in
   assert.equal(reads, 0);
   const result = await loadTopicPromptPreview('topic-robot', owner, [owner], read);
   assert.equal(reads, 1);
-  assert.equal(result?.activities.length, 5);
-  assert.match(result!.activities[0].instructions, /Describe the machine and visibly point to wings/);
+  assert.equal(result?.activities.length, 6);
+  assert.match(result!.activities[0].instructions, /Let the learner look first/);
   assert.match(result!.activities[0].opening, /Begin a relaxed warm-up/);
-  assert.match(result!.activities[2].advance!, /This robot can fly and swim/);
+  assert.match(result!.activities[2].advance!, /What did the real robot change/);
+  assert.match(result!.activities[2].instructions, /A research team built a robot with flexible wings/);
   assert.equal(result!.silenceCue, spokenUpdate(CLASSROOM_SILENCE_CUE));
 });
 

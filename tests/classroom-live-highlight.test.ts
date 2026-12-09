@@ -34,12 +34,12 @@ test('GPT registers the strict Responses function and limits teaching to active 
   assert.deepEqual(settings.responses.tools[0].parameters.properties.objectId.enum, ['wings']);
   assert.match(settings.responses.instructions, /first output must be one call/);
   assert.match(settings.responses.instructions, /wings.*move through the air/i);
-  for (const version of ['1', '2']) {
+  for (const version of ['1', '2', '3']) {
     const course = {...snapshot.course, version};
     assert.equal(liveHighlightTarget({...snapshot, course}), 'wings');
     assert.equal(liveHighlightTarget({...snapshot, course, stepIndex: 1}), 'wings');
   }
-  assert.equal(liveHighlightTarget({...snapshot, course: {...snapshot.course, version: '3'}}), null);
+  assert.equal(liveHighlightTarget({...snapshot, course: {...snapshot.course, version: '4'}}), null);
   for (const stale of [{...snapshot, stepIndex: 2}, {...snapshot, course: TOPIC_PICNIC_COURSE}, {...snapshot, status: 'paused'}] as const) {
     assert.equal(liveHighlightTarget(stale), null);
   }

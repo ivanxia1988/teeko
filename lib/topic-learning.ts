@@ -29,14 +29,14 @@ export function withTopicCoverArtwork(card:TopicCard,cover?:PublishedCourse['cov
 
 export const TOPIC_CATALOG=([
  {
-  id:'topic-robot',title:'会飞又会游的机器人',subtitle:'A robot that can fly and swim',
-  description:'从翅膀找到设计线索，读一句新闻，再聊聊你会给机器人安排什么任务。',
+  id:'topic-robot',title:'会飞又会游的机器人',subtitle:'One wing, two worlds',
+  description:'从一只掠过水面的机器人出发，读研究短文、比较两种机翼的测试记录，再为改变的任务设计一次检验。',
   category:'science',categoryLabel:'科技',difficulty:'intermediate',difficultyLabel:'进阶表达',durationMinutes:20,
-  coverImage:'/course-assets/robot-reading-predict.svg',
-  objectives:['看懂机器人在空中和水中的运动','用自己的话说出图文线索','提出一个机器人任务或问题'],
-  words:['machine','wings','fly','swim','mission'],
-  preview:{image:'/course-assets/robot-reading-predict.svg',width:900,height:720,heading:'An unusual machine',passage:'Look closely at this machine. Which parts give you clues about what it might do?'},
-  source:{title:'Robot Inspired By Diving Birds Can Fly And Swim',url:'https://www.dogonews.com/2026/11/5/robot-inspired-by-diving-birds-can-fly-and-swim'},
+  coverImage:'/topic-assets/topic-robot-cover.webp',
+  objectives:['用图中的一个细节支持猜想','用测试数据解释机翼的取舍','改变方案并说出检验标准'],
+  words:['wings','flexible','glide','drag','force','trade-off'],
+  preview:{image:'/topic-assets/topic-robot-cover.webp',width:1536,height:1024,heading:'One wing, two worlds',passage:'A long wing can help this machine glide. What might happen when its wingtip dips into the water?'},
+  source:{title:'Leaping out of the water: Aerial-aquatic locomotion with flapping wings',url:'https://dspace.mit.edu/entities/publication/a8ca74c5-9e2a-42f3-9ddf-636701e91ae2'},
  },
  {
   id:'topic-picnic',title:'一起准备一次野餐',subtitle:"Let's plan a picnic",

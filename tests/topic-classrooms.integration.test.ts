@@ -38,9 +38,9 @@ test('topic letters use bounded recorded learner evidence only for an ended owne
  await assert.rejects(service.topicLetterEvidence(owner,classroom.id),{code:'NOT_READY'});
  await assert.rejects(service.topicLetterEvidence(other,classroom.id),{code:'NOT_FOUND'});
  const lease=await service.claim(owner,classroom.id),stepId=classroom.course.steps[0].id;
- const replies=['The picture is funny.','I have a toy robot.','Its tail looks long.','I would make it swim.','I want to draw one.'];
+ const replies=['The picture is funny.','I have a toy robot.','Its tail looks long.','I would make it glide.','I want to draw one.'];
  const extras=['Yeah.','Next page.','Can you see me?','What did we learn?','My email is learner@example.test.','api_key: not-a-real-secret'];
- for(const [index,text] of ['I like robots.','Could you explain that?',...replies,'Does it fly?',...extras].entries()){
+ for(const [index,text] of ['I like robots.','Could you explain that?',...replies,'Is it flexible?',...extras].entries()){
   advance();
   await service.transcript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'child',text,final:true,itemId:'learner-'+index,contextKey:classroom.id+':'+lease.epoch+':0'});
  }
@@ -48,10 +48,10 @@ test('topic letters use bounded recorded learner evidence only for an ended owne
  const snapshot=await service.get(owner,classroom.id);
  await service.action(owner,classroom.id,{eventId:randomUUID(),expectedRevision:snapshot.revision,type:'end'});
  const evidence=await service.topicLetterEvidence(owner,classroom.id);
- assert.deepEqual(evidence,{classroomId:classroom.id,courseVersion:'topic-robot:1',turns:[
+ assert.deepEqual(evidence,{classroomId:classroom.id,courseVersion:'topic-robot:3',turns:[
   {stepId,term:null,kind:'support'},
-  ...[null,null,'swim',null].map(term=>({stepId,term,kind:'reply'})),
-  {stepId,term:'fly',kind:'question'},
+  ...[null,null,'glide',null].map(term=>({stepId,term,kind:'reply'})),
+  {stepId,term:'flexible',kind:'question'},
  ]});
  await assert.rejects(service.topicLetterEvidence(other,classroom.id),{code:'NOT_FOUND'});
  const legacy=await service.create(owner,'picnic');
@@ -59,9 +59,9 @@ test('topic letters use bounded recorded learner evidence only for an ended owne
  await assert.rejects(service.topicLetterEvidence(owner,legacy.id),{code:'NOT_FOUND'});
 });
 
-test('publishing both robot revisions preserves existing v1 classrooms and opens v2 for new learners',{skip:!database},async t=>{
+test('publishing both robot revisions preserves existing classrooms and opens the current revision for new learners',{skip:!database},async t=>{
  const current=[ROBOT_READING_COURSE,TOPIC_ROBOT_COURSE];
- const previous=current.map(course=>({...course,version:'1',steps:course.steps.map((step,i)=>i===0?{...step,english:'This is the original v1 opening.'}:step)}));
+ const previous=current.map(course=>({...course,version:course.id==='topic-robot'?'2':'1',steps:course.steps.map((step,i)=>i===0?{...step,english:'This is the earlier opening.'}:step)}));
  const {pool,service,owner,other}=await fixture(t,async pool=>{
   for(const course of previous){
    const manifest=JSON.stringify(course),checksum=createHash('sha256').update(manifest).digest('hex');
@@ -75,7 +75,7 @@ test('publishing both robot revisions preserves existing v1 classrooms and opens
   const old=await service.get([owner,other][i],oldClassrooms[i].id);
   assert.deepEqual(old.course,previous[i]);
   const fresh=await service.create(await addLearner(pool),course.id);
-  assert.equal(fresh.course.version,'2');
+  assert.equal(fresh.course.version,course.version);
   assert.deepEqual(fresh.course,course);
   await assert.rejects(publishTrialCourses(pool,[{...course,description:'Conflicting release using the same version.'}]),/immutable/);
   const {rows}=await pool.query('SELECT manifest FROM teeko_courses WHERE id=$1 ORDER BY version',[course.id]);

@@ -20,7 +20,7 @@ export const LIVE_ROBOT_HIGHLIGHT_TOOL = {
 } as const;
 
 export function supportsRobotHighlightCourse(course: PublishedCourse): boolean {
-  return course.id === 'topic-robot' && (course.version === '1' || course.version === '2');
+  return course.id === 'topic-robot' && ['1', '2', '3'].includes(course.version);
 }
 
 export function canHighlightRobotWings(course: PublishedCourse, stepIndex: number): boolean {

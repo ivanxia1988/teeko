@@ -1,7 +1,7 @@
 import type {PublishedCourse} from '../classroom-contract';
 import type {LessonStep,ReadingActivity} from '../types';
 import {TOPIC_CATALOG} from '../topic-learning';
-import {ROBOT_READING_COURSE} from './robot-reading-course';
+import {robotPages, robotActivities} from './robot-engineering-lesson';
 
 const voiceNotes=(notes:string)=>`Voice only. Never ask the learner to click or draw. Use highlight_objects to point while explaining. ${notes}`;
 function step(id:string,pageId:string,phase:ReadingActivity['phase'],english:string,chinese:string,passage:string,goal:string,notes:string,followUp:string):LessonStep{
@@ -9,18 +9,12 @@ function step(id:string,pageId:string,phase:ReadingActivity['phase'],english:str
   reading:{phase,passage,goal,teacherNotes:voiceNotes(notes),followUp}};
 }
 const robot=TOPIC_CATALOG[0],picnic=TOPIC_CATALOG[1];
-const robotPassage=ROBOT_READING_COURSE.steps[2].reading!.passage;
 export const TOPIC_ROBOT_COURSE:PublishedCourse={
- id:robot.id,version:'2',title:robot.title,subtitle:robot.subtitle,description:robot.description,durationMinutes:robot.durationMinutes,sessionLimitSeconds:1200,
- objectives:robot.objectives,words:robot.words,reading:ROBOT_READING_COURSE.reading,
- pages:structuredClone(ROBOT_READING_COURSE.pages.slice(0,2)),
- steps:[
-  step('robot-welcome','robot-predict','predict','Hi! How are you today? Let us meet an unusual machine. What do you notice about it?','认识这台机器',robot.preview.passage,'Greet briefly, describe one visible feature, then invite a spoken observation.','Begin with a brief greeting. Describe the machine and visibly point to wings. Accept a short observation; do not quiz for one fixed answer.','What do its wings remind you of?'),
-  step('robot-clues','robot-predict','predict','Look at its wings and tail. What might this machine be able to do?','聊聊翅膀和尾巴的线索',robot.preview.passage,'Use a visible feature to make a plausible prediction.','Explain wings with a short example and mark them. Accept guesses; after one exchange invite the next page rather than drilling.','What makes you think that?'),
-  step('robot-discovery','robot-read','read','Here is one sentence about the robot. Shall I read it for you? This robot can fly and swim. What surprises you?','读一句教材，发现两种运动',robotPassage,'Understand that the same robot flies and swims.','Offer tutor reading or silent reading. Explain transition as change. Mark wings and water as mentioned. Read the supplied lesson sentence.','Where would you like to see it go?'),
-  step('robot-mission','robot-read','design','If this robot were yours, what job would you give it?','给机器人安排一个任务',robotPassage,'Express one imagined mission or question in the learner’s own words.','Follow the learner idea. A camera, rescue or ocean job is their proposal, not a proven feature. Model one useful expression without demanding repetition.','You can start with: I would use it to…'),
-  step('robot-chat','robot-read','chat','What else would you like to explore about this robot or nature?','继续聊聊你的想法',robotPassage,'Continue conversation until the learner chooses to finish.','Stay curious and answer follow-ups. Do not end automatically or repeat a recap. Offer one useful expression based on what the learner actually said.','What would you like to find out next?'),
- ],
+ id:robot.id,version:'3',title:robot.title,subtitle:robot.subtitle,description:robot.description,durationMinutes:robot.durationMinutes,sessionLimitSeconds:1200,
+ objectives:robot.objectives,words:robot.words,
+ reading:{sourceTitle:robot.source!.title,sourceUrl:robot.source!.url,attribution:'Research summary adapted from the MIT repository. The wing tests and folding-joint design brief are classroom scenarios.'},
+ pages:robotPages,steps:robotActivities.map(activity=>step(...activity)),
+
 };
 export const TOPIC_PICNIC_COURSE:PublishedCourse={
  id:picnic.id,version:'1',title:picnic.title,subtitle:picnic.subtitle,description:picnic.description,durationMinutes:picnic.durationMinutes,sessionLimitSeconds:900,
