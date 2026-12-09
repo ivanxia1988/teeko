@@ -8,10 +8,11 @@ const box = z.object({ x:z.number().min(0).max(1), y:z.number().min(0).max(1), w
 const page = z.object({ id:z.string().min(1), image:z.string().min(1), width:z.number().positive(),height:z.number().positive(),objects:z.array(z.object({id:z.string(),label:z.string(),chinese:z.string(),box})).max(40) });
 const reading = z.object({phase:z.enum(['predict','read','explain','design','retell','chat']),passage:z.string().max(500),goal:z.string().max(500),teacherNotes:z.string().max(1200),followUp:z.string().max(500),marks:readingMarksSchema.optional()});
 const readingSource = z.object({sourceTitle:z.string().max(200),sourceUrl:z.string().max(2048),attribution:z.string().max(300)});
+const cover = z.object({image:z.string().min(1),width:z.number().int().positive(),height:z.number().int().positive()});
 const step = z.object({ id:z.string(),kind:z.enum(['listen','select','speak']),pageId:z.string(),targetId:z.string().nullable(),english:z.string(),chinese:z.string(),hint:z.string(),expected:z.string().nullable(),reading:reading.optional() });
 const courseFields = { id:z.string().min(1),version:z.string().min(1),title:z.string().min(1),subtitle:z.string(),description:z.string(),words:z.array(z.string()),objectives:z.array(z.string()),durationMinutes:z.number().positive(),reading:readingSource.optional(),sessionLimitSeconds:z.number().int().positive().max(1200).optional() };
 export const classroomId = z.string().uuid();
-export const publishedCourseSchema: z.ZodType<PublishedCourse> = z.object({...courseFields,topic:z.object({category:z.enum(['science','life']),difficulty:z.enum(['starter','intermediate'])}).optional(),pages:z.array(page).min(1),steps:z.array(step).min(1)});
+export const publishedCourseSchema: z.ZodType<PublishedCourse> = z.object({...courseFields,cover:cover.optional(),topic:z.object({category:z.enum(['science','life']),difficulty:z.enum(['starter','intermediate'])}).optional(),pages:z.array(page).min(1),steps:z.array(step).min(1)});
 export const classroomSnapshotSchema: z.ZodType<ClassroomSnapshot> = z.object({
  id:classroomId,course:publishedCourseSchema,profile:z.object({name:z.string(),ageRange:z.string(),level:z.string()}),preferences:classroomPreferencesSchema,
  status:z.enum(['preflight','active','paused','ended']),revision:z.number().int().nonnegative(),connectionEpoch:z.number().int().nonnegative(),stepIndex:z.number().int().nonnegative(),elapsedSeconds:z.number().nonnegative(),remainingSeconds:z.number().nonnegative(),maxSeconds:z.number().positive(),

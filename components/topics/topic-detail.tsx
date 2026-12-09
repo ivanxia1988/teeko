@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Check, Clock3, ExternalLink } from 'lucide-react';
+import { ArrowRight, Check, ExternalLink } from 'lucide-react';
 import { topicCatalogResponseSchema, topicHistoryResponseSchema, type TopicCard, type TopicHistoryResponse } from '../../lib/topic-learning';
 import type { TopicPromptPreview } from '../../lib/topic-prompt-preview';
 import type { ClassroomVoiceStart } from '../../lib/classroom-voice-client';
@@ -158,33 +158,37 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
             </form>
           </div>
         </section> : <div className="tk-topic-detail-grid">
-          <article className="tk-topic-paper" aria-label="教材预览">
-            <h1>{topic.subtitle}</h1>
-            <img className="tk-topic-preview-image" src={topic.preview.image} width={topic.preview.width} height={topic.preview.height} alt={`${topic.title}教材插画`}/>
-            <p lang="en" className="tk-topic-preview-passage">{topic.preview.passage}</p>
-          </article>
           <section className="tk-topic-detail-copy">
-            <div className="tk-topic-meta"><span>{topic.categoryLabel}</span><span>{topic.difficultyLabel}</span></div>
-            <h2>{topic.title}</h2><p>{topic.description}</p>
-            <div className="tk-topic-detail-time"><Clock3 size={15}/>{topic.durationMinutes} 分钟左右</div>
-            <h3>这次我们会…</h3>
-            <ul>{topic.objectives.map(item => <li key={item}><Check size={15}/>{item}</li>)}</ul>
-            <div className="tk-topic-words">{topic.words.map(word => <span key={word}>{word}</span>)}</div>
-            {topic.source && <a className="tk-topic-source" href={topic.source.url} target="_blank" rel="noopener noreferrer">素材来源 · {topic.source.title}<ExternalLink size={13}/></a>}
+            <div className="tk-topic-meta"><span>{topic.categoryLabel}</span><span>{topic.difficultyLabel}</span><span>{topic.durationMinutes} 分钟</span></div>
+            <h1>{topic.title}</h1>
+            <p>{topic.description}</p>
             {(account.error || error) && <p role="alert" className="tk-topic-error">{account.error || error}</p>}
             {active ? <div className="tk-topic-active">
               <strong>还有一次学习尚未结束</strong>
-              <Link href={`/topics/classroom/${active.id}`} className="tk-topic-button">回到正在进行的课堂<ArrowRight size={16}/></Link>
+              <Link href={`/topics/classroom/${active.id}`} className="tk-topic-button is-start">回到正在进行的课堂<ArrowRight size={16}/></Link>
             </div> : readiness?.status === 'unavailable' ? <div className="tk-topic-error">
               <p role="alert">{readiness.message}</p>
               <button type="button" className="tk-topic-button is-outline" onClick={refreshReadiness}>重新读取</button>
             </div> : needsProvider ? <>
               <p role="status">上次选择的语音老师暂不可用。</p>
               <Link href="/topics/me#teaching-preferences" className="tk-topic-button is-outline">教学偏好<ArrowRight size={16}/></Link>
-            </> : <button className="tk-topic-button" type="button" disabled={busy || account.loading || (!!account.user && !readiness)} onClick={() => { void begin(); }}>
+            </> : <button className="tk-topic-button is-start" type="button" disabled={busy || account.loading || (!!account.user && !readiness)} onClick={() => { void begin(); }}>
               {busy ? '正在准备课堂…' : account.error ? '重新连接账号' : account.user ? '开始上课' : '和 Teeko 一起学'}<ArrowRight size={17}/>
             </button>}
+            <div className="tk-topic-objectives">
+              <h2>这次我们会…</h2>
+              <ul>{topic.objectives.map(item => <li key={item}><Check size={16}/>{item}</li>)}</ul>
+              <div className="tk-topic-words" lang="en">{topic.words.map(word => <span key={word}>{word}</span>)}</div>
+            </div>
           </section>
+          <article className="tk-topic-paper" aria-label="教材预览">
+            <img className="tk-topic-preview-image" src={topic.preview.image} width={topic.preview.width} height={topic.preview.height} alt={`${topic.title}教材插画`}/>
+            <div className="tk-topic-paper-copy">
+              <h2 lang="en">{topic.subtitle}</h2>
+              <p lang="en" className="tk-topic-preview-passage">{topic.preview.passage}</p>
+              {topic.source && <a className="tk-topic-source" href={topic.source.url} target="_blank" rel="noopener noreferrer">素材来源 · {topic.source.title}<ExternalLink size={14}/></a>}
+            </div>
+          </article>
         </div>}
       {promptPreview && <TopicPromptPanel preview={promptPreview}/>}
     </div>

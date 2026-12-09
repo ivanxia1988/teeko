@@ -3,6 +3,7 @@ import { cp, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import sharp from 'sharp';
 import type { PublishedCourse } from '../lib/classroom-contract';
 import { classroomSnapshotSchema } from '../components/product/classroom-request';
 import { readCoursePackage } from '../lib/server/course-package';
@@ -26,6 +27,39 @@ async function editDraft(t: TestContext, edit: (course: PublishedCourse) => void
 
 test('the two-page course draft uses the existing classroom format', async () => {
   assert.deepEqual(await checkCourseDraft(example), []);
+});
+
+const cover = { image: '/course-assets/paper-glider/1/cover.webp', width: 60, height: 40 };
+
+test('a draft can reference a separate 3:2 WebP cover with matching dimensions', async t => {
+  const folder = await editDraft(t, course => { course.cover = cover; });
+  const bytes = await sharp({ create: { width: 60, height: 40, channels: 3, background: '#efe1ca' } }).webp().toBuffer();
+  await writeFile(join(folder, 'assets', 'cover.webp'), bytes);
+  const result = await readCoursePackage(folder);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.course?.cover, cover);
+  assert.equal(result.course?.pages[0].image, '/course-assets/paper-glider/1/look-at-the-glider.svg');
+});
+
+test('a draft cover requires a versioned WebP asset, a 3:2 ratio and real matching pixels', async t => {
+  const variants = [
+    { value: { ...cover, image: '/course-assets/paper-glider/2/cover.webp' }, error: /cover\.image: use/ },
+    { value: { ...cover, image: '/course-assets/paper-glider/1/look-at-the-glider.svg' }, error: /cover\.image: use/ },
+    { value: { ...cover, height: 30 }, error: /cover.*3:2/ },
+    { value: cover, error: /cover\.image: missing/ },
+  ];
+  for (const { value, error } of variants) {
+    const folder = await editDraft(t, course => { course.cover = value; });
+    assert.match((await checkCourseDraft(folder)).join('\n'), error);
+  }
+
+  const folder = await editDraft(t, course => { course.cover = cover; });
+  const filename = join(folder, 'assets', 'cover.webp');
+  const bytes = await sharp({ create: { width: 30, height: 20, channels: 3, background: '#efe1ca' } }).webp().toBuffer();
+  await writeFile(filename, bytes);
+  assert.match((await checkCourseDraft(folder)).join('\n'), /cover\.image:.*dimensions/);
+  await writeFile(filename, bytes.subarray(0, 20));
+  assert.match((await checkCourseDraft(folder)).join('\n'), /cover\.image: use a valid.*WebP/);
 });
 
 test('a teaching target must be on the activity page', async t => {

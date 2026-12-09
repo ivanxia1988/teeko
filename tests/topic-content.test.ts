@@ -85,6 +85,46 @@ test('a live publication replaces the bundled card in the catalog and adds new c
   assert.equal(bundled.cards[0].title, 'Paper glider 1');
 });
 
+test('published topics use independent cover art without rewriting the first classroom slide', async t => {
+  const { root } = await fixture(t);
+  const ids = [
+    'whale-snot-drones', 'fruit-eating-dinosaur', 'hera-asteroid-crater',
+    'moon-soil-potatoes', 'seal-pup-camera', 'spix-macaw-hope',
+  ];
+  await Promise.all(ids.map(id => coursePackage(root, id, '1')));
+  const { courses } = await loadTopicContent(root);
+  const original = structuredClone(courses);
+  const cards = mergePublishedTopicCards([], courses);
+
+  assert.equal(cards.length, ids.length);
+  for (const [index, course] of courses.entries()) {
+    const card = cards[index];
+    assert.equal(card.coverImage, `/topic-assets/${course.id}-cover.webp`);
+    assert.deepEqual(card.preview, {
+      image: card.coverImage,
+      width: 1536,
+      height: 1024,
+      passage: course.steps[0].reading?.passage ?? course.steps[0].english,
+    });
+    assert.equal(course.pages[0].image, `/course-assets/${course.id}/1/look-at-the-glider.svg`);
+  }
+  assert.deepEqual(courses, original);
+});
+
+test('a versioned published cover takes precedence over static topic artwork', async t => {
+  const { root } = await fixture(t);
+  await coursePackage(root, 'whale-snot-drones', '2');
+  const { courses: [original], cards } = await loadTopicContent(root);
+  const cover = { image: '/course-assets/whale-snot-drones/2/cover.webp', width: 1536, height: 1024 };
+  const course: PublishedCourse = { ...original, cover };
+
+  const [card] = mergePublishedTopicCards(cards, [course]);
+  assert.equal(card.coverImage, cover.image);
+  assert.deepEqual(card.preview, { ...cover, passage: original.steps[0].reading?.passage });
+  assert.deepEqual(course.pages[0], original.pages[0]);
+  assert.equal(cards[0].coverImage, '/topic-assets/whale-snot-drones-cover.webp');
+});
+
 test('rejects active or external SVG features inside a published package', async t => {
   const { root } = await fixture(t);
   const folder = await coursePackage(root, 'paper-glider', '1');

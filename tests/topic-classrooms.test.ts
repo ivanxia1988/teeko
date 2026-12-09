@@ -6,9 +6,15 @@ import {TOPIC_COURSES} from '../lib/server/topic-courses';
 test('published topics have matching public material and only voice activities',()=>{
  assert.equal(TOPIC_COURSES.length,2);
  assert.equal(topicCatalogResponseSchema.safeParse({ok:true,topics:TOPIC_CATALOG}).success,true);
+ const originalSlides = new Map([
+  ['topic-robot','/course-assets/robot-reading-predict.svg'],
+  ['topic-picnic','/course-assets/picnic-v1.svg'],
+ ]);
  for(const course of TOPIC_COURSES){
   const card=TOPIC_CATALOG.find(item=>item.id===course.id);assert(card);assert.equal(card.title,course.title);
-  assert.equal(card.preview.image,course.pages[0].image);assert.equal(course.version,'1');
+  assert.equal(card.coverImage,`/topic-assets/${course.id}-cover.webp`);
+  assert.deepEqual([card.preview.image,card.preview.width,card.preview.height],[card.coverImage,1536,1024]);
+  assert.equal(course.pages[0].image,originalSlides.get(course.id));assert.equal(course.version,'1');
   assert(course.steps.every(step=>step.kind!=='select'&&step.reading&&step.expected===null));
   assert(course.steps.every(step=>step.reading!.teacherNotes.startsWith('Voice only.')));
   assert(course.steps.every(step=>course.pages.some(page=>page.id===step.pageId)));

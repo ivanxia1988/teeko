@@ -14,8 +14,18 @@ export const courseAssetPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*\.(svg|png|webp|jpe?
 export const courseAssetByteLimit = 5 * 1024 * 1024;
 export const courseManifestByteLimit = 512 * 1024;
 export type CourseAsset = { bytes: Uint8Array<ArrayBuffer>; contentType: string };
+type RasterDimensions = {width: number; height: number};
+type AssetState = 'valid' | 'missing' | 'invalid' | 'dimension_mismatch';
+const maxRasterDimension = 4096;
+const maxRasterPixels = 12_000_000;
 const reservedTopicIds = new Set(['classroom', 'login', 'me', 'picnic', 'robot-reading', ...TOPIC_CATALOG.map(card => card.id)]);
 export const isReservedTopicId = (id: string) => reservedTopicIds.has(id);
+
+export function courseAssetPaths({ pages, cover }: Pick<PublishedCourse, 'pages' | 'cover'>): string[] {
+  const paths = new Set(pages.map(page => page.image));
+  if (cover) paths.add(cover.image);
+  return [...paths];
+}
 
 export function normalizeTopicCourse(course: PublishedCourse) {
   return {
@@ -54,6 +64,11 @@ const courseSchema = z.object({
     category: z.enum(['science', 'life']),
     difficulty: z.enum(['starter', 'intermediate']),
   }).strict().optional(),
+  cover: z.object({
+    image: text,
+    width: positiveInteger.max(maxRasterDimension),
+    height: positiveInteger.max(maxRasterDimension),
+  }).strict().refine(({ width, height }) => width * 2 === height * 3, 'Use a 3:2 cover').optional(),
   reading: z.object({
     sourceTitle: text.max(200),
     sourceUrl: text.max(2048),
@@ -108,10 +123,15 @@ export async function readCoursePackage(path: string | URL): Promise<PackageResu
     courseId: basename(dirname(folder)),
     version: basename(folder),
     hasAuthorNotes: await fileExists(join(folder, 'AUTHOR-NOTES.md')),
-    asset: async name => {
+    asset: async (name, expectedSize) => {
       const path = join(assetFolder, name);
       if (!hasAssetFolder || !await fileExists(path)) return 'missing';
-      return await readCourseAsset(path) ? 'valid' : 'invalid';
+      const asset = await readCourseAsset(path);
+      if (!asset) return 'invalid';
+      if (!expectedSize) return 'valid';
+      const size = await readCourseRasterDimensions(asset.bytes);
+      if (!size) return 'invalid';
+      return size.width === expectedSize.width && size.height === expectedSize.height ? 'valid' : 'dimension_mismatch';
     },
   });
 }
@@ -120,7 +140,7 @@ export async function validateCoursePackageContent(raw: unknown, options: {
   courseId?: string;
   version?: string;
   hasAuthorNotes: boolean;
-  asset(name: string): 'valid' | 'missing' | 'invalid' | Promise<'valid' | 'missing' | 'invalid'>;
+  asset(name: string, expectedSize?: RasterDimensions): AssetState | Promise<AssetState>;
 }): Promise<PackageResult> {
   const parsed = courseSchema.safeParse(raw);
   if (!parsed.success) {
@@ -140,6 +160,18 @@ export async function validateCoursePackageContent(raw: unknown, options: {
 
   const pages = new Map<string, Set<string>>();
   const assetPrefix = `/course-assets/${course.id}/${course.version}/`;
+  if (course.cover) {
+    const { image, width, height } = course.cover;
+    const assetName = image.slice(assetPrefix.length);
+    if (!image.startsWith(assetPrefix) || !courseAssetPattern.test(assetName) || !assetName.endsWith('.webp')) {
+      errors.push(`cover.image: use ${assetPrefix}<asset-file>.webp`);
+    } else {
+      const state = await options.asset(assetName, { width, height });
+      if (state === 'missing') errors.push(`cover.image: missing local assets/${assetName}`);
+      if (state === 'invalid') errors.push('cover.image: use a valid static WebP image under 5 MiB');
+      if (state === 'dimension_mismatch') errors.push('cover.image: actual image dimensions must match cover.width and cover.height');
+    }
+  }
   for (const [index, page] of course.pages.entries()) {
     const field = `pages.${index}`;
     if (pages.has(page.id)) errors.push(`${field}.id: duplicate page ID`);
@@ -263,6 +295,20 @@ export async function readCourseAsset(file: string): Promise<CourseAsset | null>
   const bytes = await readLocalFile(file, courseAssetByteLimit);
   if (!bytes) return null;
   return validateCourseAssetBytes(name, bytes);
+}
+
+export async function readCourseRasterDimensions(bytes: Uint8Array): Promise<RasterDimensions | null> {
+  // Next's locked image dependency is available in the Node runtime. Load it only for rasters requiring full validation.
+  const { default: sharp } = await import('sharp');
+  try {
+    const image = sharp(bytes, { failOn: 'warning', limitInputPixels: maxRasterPixels });
+    const { width, height, pages } = await image.metadata();
+    if (!width || !height || width > maxRasterDimension || height > maxRasterDimension || (pages ?? 1) > 1) return null;
+    await image.stats(); // Decode every pixel to reject truncated files with readable headers.
+    return { width, height };
+  } catch {
+    return null;
+  }
 }
 
 export function validateCourseAssetBytes(name: string, bytes: Buffer): CourseAsset | null {

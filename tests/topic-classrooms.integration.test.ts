@@ -30,6 +30,33 @@ async function fixture(t:TestContext){
  return{pool,owner,other,service,advance:()=>{clock=new Date(clock.getTime()+1000);}};
 }
 
+test('topic letters use bounded recorded learner evidence only for an ended owned session',{skip:!database},async t=>{
+ const {service,owner,other,advance}=await fixture(t);
+ const classroom=await service.create(owner,'topic-robot');
+ await assert.rejects(service.topicLetterEvidence(owner,classroom.id),{code:'NOT_READY'});
+ await assert.rejects(service.topicLetterEvidence(other,classroom.id),{code:'NOT_FOUND'});
+ const lease=await service.claim(owner,classroom.id),stepId=classroom.course.steps[0].id;
+ const replies=['The picture is funny.','I have a toy robot.','Its tail looks long.','I would make it swim.','I want to draw one.'];
+ const extras=['Yeah.','Next page.','Can you see me?','What did we learn?','My email is learner@example.test.','api_key: not-a-real-secret'];
+ for(const [index,text] of ['I like robots.','Could you explain that?',...replies,'Does it fly?',...extras].entries()){
+  advance();
+  await service.transcript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'child',text,final:true,itemId:'learner-'+index,contextKey:classroom.id+':'+lease.epoch+':0'});
+ }
+ await service.transcript(owner,classroom.id,lease.epoch,lease.ownerToken,{role:'teacher',text:'Your new exercise is visible.',final:true,itemId:'teacher',contextKey:classroom.id+':'+lease.epoch+':0'});
+ const snapshot=await service.get(owner,classroom.id);
+ await service.action(owner,classroom.id,{eventId:randomUUID(),expectedRevision:snapshot.revision,type:'end'});
+ const evidence=await service.topicLetterEvidence(owner,classroom.id);
+ assert.deepEqual(evidence,{classroomId:classroom.id,courseVersion:'topic-robot:1',turns:[
+  {stepId,term:null,kind:'support'},
+  ...[null,null,'swim',null].map(term=>({stepId,term,kind:'reply'})),
+  {stepId,term:'fly',kind:'question'},
+ ]});
+ await assert.rejects(service.topicLetterEvidence(other,classroom.id),{code:'NOT_FOUND'});
+ const legacy=await service.create(owner,'picnic');
+ await service.action(owner,legacy.id,{eventId:randomUUID(),expectedRevision:legacy.revision,type:'end'});
+ await assert.rejects(service.topicLetterEvidence(owner,legacy.id),{code:'NOT_FOUND'});
+});
+
 test('topic warmup holds the first completed exchange and counts each valid input once',{skip:!database},async t=>{
  const {service,pool,owner}=await fixture(t);
  const created=await service.create(owner,'topic-robot',{...DEFAULT_CLASSROOM_PREFERENCES,provider:'openai'});
@@ -175,18 +202,20 @@ test('published topic courses are isolated and each new session starts from its 
 test('a packaged topic is discoverable, opens its bundled version, and saves topic history',{skip:!database},async t=>{
  const {pool,owner}=await fixture(t);
  const content=await loadTopicContent(fileURLToPath(new URL('../courses/topics',import.meta.url)));
- const course=content.courses.findLast(item=>item.id==='whale-snot-drones');
- assert(course);
- await publishTrialCourses(pool,content.courses);
+ const bundled=content.courses.findLast(item=>item.id==='whale-snot-drones');
+ assert(bundled);
+ const cover={image:`/course-assets/${bundled.id}/${bundled.version}/cover.webp`,width:1536,height:1024};
+ const course={...bundled,cover};
+ await publishTrialCourses(pool,content.courses.map(item=>item===bundled?course:item));
  const version='database-only-test';
  await pool.query("INSERT INTO teeko_courses(id,version,manifest,checksum,published_at) VALUES($1,$2,$3,$4,now()+interval '1 day')",[
-  course.id,version,JSON.stringify({...course,version}),'synthetic-unbundled-version',
+  course.id,version,JSON.stringify({...course,version,cover:{...cover,image:`/course-assets/${course.id}/${version}/cover.webp`}}),'synthetic-unbundled-version',
  ]);
  const service=new ClassroomService(pool,{
   topicCards:[...TOPIC_CATALOG,...content.cards],
   bundledVersions:new Map(content.courses.map(item=>[item.id,item.version])),
  });
- assert.equal((await service.topics()).find(card=>card.id===course.id)?.coverImage,course.pages[0].image);
+ assert.equal((await service.topics()).find(card=>card.id===course.id)?.coverImage,`/topic-assets/${course.id}-cover.webp`);
  assert.deepEqual((await service.courses(owner)).courses.map(card=>card.id),['picnic','robot-reading']);
 
  const first=await service.create(owner,course.id);
@@ -203,6 +232,7 @@ test('a packaged topic is discoverable, opens its bundled version, and saves top
 
  const history=topicHistoryResponseSchema.parse({ok:true,...await service.topicHistory(owner)});
  assert.deepEqual(history.records.map(record=>[record.id,record.courseId,record.courseTitle]),[[first.id,course.id,course.title]]);
+ assert.equal(history.records[0].coverImage,cover.image);
  assert.equal((await service.courses(owner)).recentClassrooms.length,0);
  const reopened=await service.create(owner,course.id);
  assert.equal(reopened.stepIndex,0);

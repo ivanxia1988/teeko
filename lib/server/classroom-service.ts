@@ -23,9 +23,11 @@ import {DEFAULT_TEACHER_POLICY} from '../teacher-agent';
 import {readTeachingState,recordTeachingEvidence,teacherAssessmentResultSchema,type TeacherAssessmentResult} from '../teacher-instructions';
 import type {TeacherAssessment} from './teacher-assessment';
 import type { ClassroomAction, ClassroomFeedback, ClassroomOutcome, ClassroomPreferences, ClassroomSnapshot, CourseCard, PublishedCourse, RecentClassroom } from '../classroom-contract';
-import {TOPIC_CATALOG,isTopicCourse,isTopicCourseId,parseTopicHistoryQuery,encodeTopicHistoryCursor,type TopicCard,type TopicHistoryResponse,type TopicHistoryRecord} from '../topic-learning';
+import {TOPIC_CATALOG,isTopicCourse,isTopicCourseId,parseTopicHistoryQuery,encodeTopicHistoryCursor,topicCoverArtwork,type TopicCard,type TopicHistoryResponse,type TopicHistoryRecord} from '../topic-learning';
 import type {CoursePublishingService} from './course-publishing';
 import {mergePublishedTopicCards} from './topic-content';
+import {topicLetterEvidenceSchema,type TopicLetterEvidence} from '../topic-letter-evidence';
+import {selectTopicLetterTurns,type TopicLetterEvidenceRow} from './topic-letter-evidence';
 
 export class ClassroomError extends Error {
   constructor(public code:string,message:string,public status=409){super(message);}
@@ -180,6 +182,7 @@ export class ClassroomService {
       for(const row of active.rows){await this.settle(db,row);await this.save(db,row);}
       const current=active.rows.find(row=>row.status!=='ended');
       const result=await db.query(`SELECT r.id,r.course_id,r.started_at,r.ended_at,r.end_reason,r.elapsed_ms,c.manifest->>'title' AS course_title,
+        c.manifest->'cover'->>'image' AS cover_image,c.manifest->'pages'->0->>'image' AS first_page_image,
         j.status AS note_status,(SELECT count(*)::integer FROM teeko_classroom_note_records n WHERE n.classroom_id=r.id) AS note_count
         FROM teeko_classrooms r JOIN teeko_courses c ON c.id=r.course_id AND c.version=r.course_version
         LEFT JOIN teeko_classroom_note_jobs j ON j.classroom_id=r.id
@@ -188,6 +191,7 @@ export class ClassroomService {
         ORDER BY r.ended_at DESC,r.id DESC LIMIT $5`,[accountId,TOPIC_CATALOG.map(topic=>topic.id),cursor?.endedAt??null,cursor?.id??null,pageSize+1]);
       const records:TopicHistoryRecord[]=result.rows.slice(0,pageSize).map(row=>({
         id:row.id,courseId:row.course_id,courseTitle:row.course_title,startedAt:row.started_at.toISOString(),endedAt:row.ended_at.toISOString(),
+        coverImage:row.cover_image??topicCoverArtwork(row.course_id)?.image??row.first_page_image??undefined,
         endReason:row.end_reason,elapsedSeconds:Math.floor(Number(row.elapsed_ms)/1000),noteCount:row.note_count,
         adviceStatus:row.note_status==='pending'||row.note_status==='running'?'pending':row.note_status==='succeeded'?'ready':'unavailable',
       }));
@@ -261,6 +265,25 @@ export class ClassroomService {
       const last=scanned.at(-1),nextCursor=result.rows.length>pageSize&&last?encodeClassroomNotesCursor({at:last.cursorAt,epoch:last.epoch,itemId:last.itemId}):null;
       return {classroomId:row.id,courseVersion:`${course.id}:${course.version}`,entries,nextCursor,coverage:'retained_sources',preparation};
     });
+  }
+  async topicLetterEvidence(accountId:string,id:string):Promise<TopicLetterEvidence>{
+    const {rows:[session]}=await this.pool.query<Pick<Row,'status'|'started_at'|'ended_at'>&{manifest:PublishedCourse}>(
+      'SELECT c.status,c.started_at,c.ended_at,course.manifest FROM teeko_classrooms c JOIN teeko_courses course ON course.id=c.course_id AND course.version=c.course_version WHERE c.id=$1 AND c.account_id=$2',
+      [id,accountId],
+    );
+    if(!session||!isTopicCourse(session.manifest))throw new ClassroomError('NOT_FOUND','没有找到这节课堂。',404);
+    if(session.status!=='ended')throw new ClassroomError('NOT_READY','课堂结束后可以查看老师的信。');
+    const window=[id,session.started_at,session.ended_at];
+    const journal=await this.pool.query<TopicLetterEvidenceRow>(
+      "SELECT step_index,text FROM teeko_classroom_journal WHERE classroom_id=$1 AND kind='utterance' AND actor='child' AND status='recorded' AND name='transcript' AND text IS NOT NULL AND created_at>=$2 AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY id DESC LIMIT 36",
+      window,
+    );
+    const recent=journal.rows.length?journal.rows:(await this.pool.query<TopicLetterEvidenceRow>(
+      "SELECT step_index,text FROM teeko_classroom_transcripts WHERE classroom_id=$1 AND role='child' AND created_at>=$2 AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY created_at DESC,item_id DESC LIMIT 36",
+      window,
+    )).rows;
+    const course=session.manifest;
+    return topicLetterEvidenceSchema.parse({classroomId:id,courseVersion:course.id+':'+course.version,turns:selectTopicLetterTurns(course,recent)});
   }
   async get(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);await this.settle(db,row);await this.save(db,row);return this.snapshot(db,row);});}
   async teacherRuntime(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);return{revision:row.revision,config:row.teacher_config??null,state:readTeachingState(row.teaching_state,row.profile.level)};});}

@@ -10,7 +10,7 @@ import {parseTopicHistoryQuery,type TopicCard} from '../topic-learning';
 export const preferencesSchema=z.object({provider:z.enum(['qwen','openai','grok']),language:z.enum(['english','bilingual']),style:z.enum(['gentle','focused','strict']),voice:z.enum(['female','male']),soundEffects:z.boolean()}).strict();
 const createSchema=z.object({courseId:z.string().min(1).max(80),preferences:preferencesSchema.optional()}).strict();
 const actionSchema=z.object({eventId:z.string().uuid(),expectedRevision:z.number().int().nonnegative(),type:z.enum(['select','hint','next','skip','pause','resume','end']),objectIds:z.array(z.string().min(1).max(80)).max(5).optional()}).strict();
-const classroomPath=/^\/classrooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/(?:actions|notes|diagnostics))?$/i;
+const classroomPath=/^\/classrooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/(?:actions|notes|diagnostics|topic-letter))?$/i;
 export function isClassroomApi(path:string){return ['/api/v1/courses','/api/v1/classroom-options','/api/v1/preferences','/api/v1/classrooms','/api/v1/topics','/api/v1/topics/history'].includes(path)||path.startsWith('/api/v1/classrooms/');}
 type Provider={id:'qwen'|'openai'|'grok';name:string;configured:boolean};
 type Dependencies={origin:string;service:ClassroomService;authenticate:(request:Request)=>Promise<{id:string;profileComplete:boolean}|null>;providers:()=>Provider[];limit:(accountId:string)=>Promise<void>;limitDiagnostics?:(accountId:string)=>Promise<void>;changed?:(id:string,reason?:ClassroomRefreshReason)=>Promise<void>};
@@ -44,10 +44,14 @@ export function createClassroomHandler(deps:Dependencies){return async(request:R
         if([...params.keys()].some(key=>params.getAll(key).length!==1)||!parseClassroomNotesQuery(query).ok)throw new ClassroomError('INVALID_INPUT','请求内容无效，请重新操作。',400);
         return accountResponse({ok:true,...await deps.service.notes(user.id,match[1],query)});
       }
+      if(match?.[2]==='/topic-letter'){
+        if(new URL(request.url).search)throw new ClassroomError('INVALID_INPUT','请求内容无效，请重新操作。',400);
+        return accountResponse({ok:true,...await deps.service.topicLetterEvidence(user.id,match[1])});
+      }
       if(match&&!match[2])return accountResponse({ok:true,classroom:await deps.service.get(user.id,match[1])});
       throw new ClassroomError('METHOD','不支持此请求方式。',405);
     }
-    if(match?.[2]==='/notes')throw new ClassroomError('METHOD','不支持此请求方式。',405);
+    if(match?.[2]==='/notes'||match?.[2]==='/topic-letter')throw new ClassroomError('METHOD','不支持此请求方式。',405);
     if(!write)throw new ClassroomError('METHOD','不支持此请求方式。',405);
     if(match?.[2]==='/diagnostics'){
       if(request.method!=='POST')throw new ClassroomError('METHOD','不支持此请求方式。',405);

@@ -3,8 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import type { PublishedCourse } from '../classroom-contract';
 import {
-  courseAssetByteLimit, courseAssetPattern, courseIdPattern, courseManifestByteLimit, courseVersionPattern, isReservedTopicId,
-  normalizeTopicCourse, validateCourseAssetBytes, validateCoursePackageContent, type CourseAsset,
+  courseAssetByteLimit, courseAssetPaths, courseAssetPattern, courseIdPattern, courseManifestByteLimit, courseVersionPattern, isReservedTopicId,
+  normalizeTopicCourse, readCourseRasterDimensions, validateCourseAssetBytes, validateCoursePackageContent, type CourseAsset,
 } from './course-package';
 import { bundledTopicContent, readBundledTopicMaterial } from './topic-content';
 
@@ -31,8 +31,6 @@ export class CoursePublishingError extends Error {
 const maxAssets = 20;
 const maxAssetBytes = 10 * 1024 * 1024;
 const maxNotesBytes = 128 * 1024;
-const maxRasterDimension = 4096;
-const maxRasterPixels = 12_000_000;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const object = (input: unknown): input is Record<string, unknown> => !!input && typeof input === 'object' && !Array.isArray(input);
 const invalid = (issues: string[]) => new CoursePublishingError('INVALID_PACKAGE', 422, '教材包校验未通过。', issues);
@@ -48,19 +46,6 @@ function decodeAsset(name: string, value: string): Buffer | null {
   return bytes.toString('base64') === value ? bytes : null;
 }
 
-async function isDecodableRaster(bytes: Buffer): Promise<boolean> {
-  // Next's locked Node image dependency is installed in the production image.
-  // Load it only for uploaded rasters. Bundled files and passive SVG use the shared validator.
-  const { default: sharp } = await import('sharp');
-  try {
-    const image = sharp(bytes, { failOn: 'warning', limitInputPixels: maxRasterPixels });
-    const { width, height, pages } = await image.metadata();
-    if (!width || !height || width > maxRasterDimension || height > maxRasterDimension || (pages ?? 1) > 1) return false;
-    await image.stats(); // Forces a full pixel decode; metadata alone accepts truncated image data.
-    return true;
-  } catch { return false; }
-}
-
 export async function validateUploadedCoursePackage(input: unknown) {
   if (!object(input) || Object.keys(input).length !== 3 || !object(input.course) || !object(input.assets) || typeof input.authorNotes !== 'string') {
     throw invalid(['package: provide course, authorNotes and assets']);
@@ -74,8 +59,9 @@ export async function validateUploadedCoursePackage(input: unknown) {
   if (manifestBytes > courseManifestByteLimit) throw invalid(['course.json: limit is 512 KiB']);
 
   const entries = Object.entries(input.assets);
-  if (!entries.length || entries.length > maxAssets) throw invalid(['assets: provide between 1 and 20 page images']);
+  if (!entries.length || entries.length > maxAssets) throw invalid(['assets: provide between 1 and 20 images']);
   const assets = new Map<string, CourseAsset>();
+  const rasterSizes = new Map<string, { width: number; height: number }>();
   let totalBytes = 0;
   for (const [name, content] of entries) {
     if (!isAssetName(name) || typeof content !== 'string') throw invalid(['assets: use supported lowercase basenames and text or Base64 contents']);
@@ -84,13 +70,27 @@ export async function validateUploadedCoursePackage(input: unknown) {
     totalBytes += bytes.length;
     if (totalBytes > maxAssetBytes) throw invalid(['assets: combined size must be at most 10 MiB']);
     const asset = validateCourseAssetBytes(name, bytes);
-    if (asset && (name.endsWith('.svg') || await isDecodableRaster(bytes))) assets.set(name, asset);
+    if (!asset) continue;
+    if (!name.endsWith('.svg')) {
+      const size = await readCourseRasterDimensions(bytes);
+      if (!size) continue;
+      rasterSizes.set(name, size);
+    }
+    assets.set(name, asset);
   }
-  const checked = await validateCoursePackageContent(input.course, { hasAuthorNotes: true, asset: name => assets.has(name) ? 'valid' : Object.hasOwn(input.assets as object, name) ? 'invalid' : 'missing' });
+  const checked = await validateCoursePackageContent(input.course, {
+    hasAuthorNotes: true,
+    asset(name, expectedSize) {
+      if (!assets.has(name)) return Object.hasOwn(input.assets as object, name) ? 'invalid' : 'missing';
+      const size = rasterSizes.get(name);
+      if (expectedSize && (size?.width !== expectedSize.width || size.height !== expectedSize.height)) return 'dimension_mismatch';
+      return 'valid';
+    },
+  });
   if (!checked.course) throw invalid(checked.errors);
   if (isReservedTopicId(checked.course.id)) throw invalid(['id: reserved for an existing application page or built-in course']);
-  const used = new Set(checked.course.pages.map(page => page.image.split('/').at(-1)));
-  if (entries.some(([name]) => !used.has(name))) throw invalid(['assets: include only images referenced by pages']);
+  const used = new Set(courseAssetPaths(checked.course).map(path => path.split('/').at(-1)));
+  if (entries.some(([name]) => !used.has(name))) throw invalid(['assets: include only images referenced by pages or cover']);
   return { course: normalizeTopicCourse(checked.course), authorNotes: input.authorNotes, assets };
 }
 
@@ -213,7 +213,7 @@ export class CoursePublishingService {
     const published = result.rows[0];
     if (published) {
       const assets = (await this.pool.query<{ name: string; bytes: Buffer }>('SELECT name,bytes FROM teeko_course_import_assets WHERE import_id=$1 ORDER BY name', [published.id])).rows;
-      const referenced = new Set(published.manifest.pages.map(page => page.image.split('/').at(-1)));
+      const referenced = new Set(courseAssetPaths(published.manifest).map(path => path.split('/').at(-1)));
       if (assets.length !== referenced.size || assets.some(asset => !referenced.has(asset.name) || !isAssetName(asset.name))) throw new Error('Published course images are unavailable.');
       return { course: published.manifest, authorNotes: published.author_notes, assets: encodeAssets(assets.map(asset => [asset.name, asset.bytes])) };
     }

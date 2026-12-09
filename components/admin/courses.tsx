@@ -63,13 +63,13 @@ async function packageFrom(form: HTMLFormElement): Promise<CoursePackageUpload> 
   const manifest = (form.elements.namedItem('course') as HTMLInputElement).files?.[0];
   const notes = (form.elements.namedItem('notes') as HTMLInputElement).files?.[0];
   const assets = Array.from((form.elements.namedItem('assets') as HTMLInputElement).files ?? []);
-  if (!manifest || !notes || !assets.length) throw new Error('请选择课程文件、来源说明和页面素材。');
+  if (!manifest || !notes || !assets.length) throw new Error('请选择课程文件、来源说明和教材素材。');
   if (manifest.size > 512 * 1024 || notes.size > 128 * 1024) throw new Error('课程文件最多 512 KiB，来源说明最多 128 KiB。');
   if (assets.length > 20 || assets.some(asset => asset.size > 5 * mib) || assets.reduce((sum, asset) => sum + asset.size, 0) > 10 * mib) {
     throw new Error('最多上传 20 张素材，单张最多 5 MiB，合计最多 10 MiB。');
   }
   if (new Set(assets.map(asset => asset.name)).size !== assets.length || assets.some(asset => !supportedAsset.test(asset.name))) {
-    throw new Error('页面素材文件名必须唯一，只用小写英文、数字和连字符，格式为 SVG、PNG、JPEG 或 WebP。');
+    throw new Error('教材素材文件名必须唯一，只用小写英文、数字和连字符，格式为 SVG、PNG、JPEG 或 WebP。');
   }
   let course: unknown;
   try { course = JSON.parse(await manifest.text()); } catch { throw new Error('课程文件不是有效的 JSON。'); }
@@ -88,7 +88,7 @@ function timestamp(date: string): string {
 export function AdminCourses({syncEnabled = false}: {syncEnabled?: boolean}) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [selection, setSelection] = useState<string | null>(null);
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useState<number | 'cover'>(0);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -176,7 +176,9 @@ export function AdminCourses({syncEnabled = false}: {syncEnabled?: boolean}) {
   }
 
   const selected = entries.find(entry => entry.importId === selection);
-  const page = selected?.manifest.pages[pageIndex] ?? selected?.manifest.pages[0];
+  const page = selected?.manifest.pages[typeof pageIndex === 'number' ? pageIndex : 0] ?? selected?.manifest.pages[0];
+  const previewCover = pageIndex === 'cover' ? selected?.manifest.cover : undefined;
+  const artwork = previewCover ?? page;
   function requestRelease(entry: Entry, action: ReleaseAction) {
     const announce = action === 'publish';
     setError(null);
@@ -208,7 +210,7 @@ export function AdminCourses({syncEnabled = false}: {syncEnabled?: boolean}) {
             <fieldset disabled={busy || loading}>
               <label>课程文件<input name="course" type="file" accept=".json,application/json" required /></label>
               <label>来源说明<input name="notes" type="file" accept=".md,.markdown,text/markdown,text/plain" required /></label>
-              <label>页面素材<input name="assets" type="file" accept=".svg,.png,.jpg,.jpeg,.webp" multiple required /></label>
+              <label>教材素材<input name="assets" type="file" accept=".svg,.png,.jpg,.jpeg,.webp" multiple required /></label>
               <button type="submit" className="ta-primary">{busy && !syncing && !confirm ? '正在校验…' : '校验并预览'}</button>
             </fieldset>
           </form>
@@ -223,20 +225,23 @@ export function AdminCourses({syncEnabled = false}: {syncEnabled?: boolean}) {
                 </button>)}
               </div>
             </section>
-            {selected && page && <section className="ta-card ta-course-preview" aria-label="教材预览">
+            {selected && page && artwork && <section className="ta-card ta-course-preview" aria-label="教材预览">
               <header><div><h2>{selected.title}</h2><p>{`v${selected.version} · ${status(selected)} · ${timestamp(selected.publishedAt ?? selected.createdAt)}`}</p></div>
                 {selected.state === 'draft' && <button type="button" className="ta-primary" disabled={busy} onClick={() => requestRelease(selected, 'publish')}>发布教材</button>}
                 {selected.state === 'published' && !selected.isCurrent && <button type="button" disabled={busy} onClick={() => requestRelease(selected, 'activate')}>切换到此版本</button>}
               </header>
-              <div className="ta-segments" aria-label="课件页码">{selected.manifest.pages.map((item, index) => <button type="button" key={item.id} aria-pressed={page.id === item.id} onClick={() => setPageIndex(index)}>第 {index + 1} 页</button>)}</div>
+              <div className="ta-segments" role="group" aria-label="预览图片">
+                {selected.manifest.cover && <button type="button" aria-pressed={!!previewCover} onClick={() => setPageIndex('cover')}>封面</button>}
+                {selected.manifest.pages.map((item, index) => <button type="button" key={item.id} aria-pressed={!previewCover && page.id === item.id} onClick={() => setPageIndex(index)}>第 {index + 1} 页</button>)}
+              </div>
               {/* The authenticated endpoint serves validated images; an optimizer would drop the admin cookie. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img className="ta-course-artwork" src={`${path}/${selected.importId}/assets/${encodeURIComponent(page.image.slice(page.image.lastIndexOf('/') + 1))}`} alt={`课件第 ${selected.manifest.pages.indexOf(page) + 1} 页`} width={page.width} height={page.height} />
-              <section className="ta-course-steps" aria-label="教学环节">
+              <img className="ta-course-artwork" src={`${path}/${selected.importId}/assets/${encodeURIComponent(artwork.image.slice(artwork.image.lastIndexOf('/') + 1))}`} alt={previewCover ? '课程封面' : `课件第 ${selected.manifest.pages.indexOf(page) + 1} 页`} width={artwork.width} height={artwork.height} />
+              {!previewCover && <section className="ta-course-steps" aria-label="教学环节">
                 {selected.manifest.steps.filter(step => step.pageId === page.id).map(step => <details key={step.id}>
                   <summary>{step.chinese}</summary><div><p lang="en">{step.english}</p>{step.reading && <p lang="en">{step.reading.teacherNotes}</p>}</div>
                 </details>)}
-              </section>
+              </section>}
               <details className="ta-course-notes"><summary>来源和素材说明</summary><pre>{selected.authorNotes}</pre></details>
             </section>}
           </div>

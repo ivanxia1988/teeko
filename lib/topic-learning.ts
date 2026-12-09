@@ -11,7 +11,23 @@ export const topicCardSchema=z.object({
 });
 export type TopicCard=z.infer<typeof topicCardSchema>;
 export type TopicDefinition=TopicCard;
-export const TOPIC_CATALOG:TopicCard[]=[
+
+const illustratedTopics=new Set([
+ 'topic-robot','topic-picnic','whale-snot-drones','fruit-eating-dinosaur',
+ 'hera-asteroid-crater','moon-soil-potatoes','seal-pup-camera','spix-macaw-hope',
+]);
+
+export function topicCoverArtwork(id:string) {
+ if(!illustratedTopics.has(id))return undefined;
+ return {image:`/topic-assets/${id}-cover.webp`,width:1536,height:1024};
+}
+
+export function withTopicCoverArtwork(card:TopicCard,cover?:PublishedCourse['cover']):TopicCard {
+ const artwork=cover??topicCoverArtwork(card.id);
+ return artwork ? {...card,coverImage:artwork.image,preview:{...card.preview,...artwork}} : card;
+}
+
+export const TOPIC_CATALOG=([
  {
   id:'topic-robot',title:'会飞又会游的机器人',subtitle:'A robot that can fly and swim',
   description:'从翅膀找到设计线索，读一句新闻，再聊聊你会给机器人安排什么任务。',
@@ -30,7 +46,7 @@ export const TOPIC_CATALOG:TopicCard[]=[
   words:['apple','banana','strawberry','like','bring'],
   preview:{image:'/course-assets/picnic-v1.svg',width:900,height:720,heading:"Let's have a picnic!",passage:'I like apples. What would you bring to our picnic?'},source:null,
  },
-];
+] satisfies TopicCard[]).map(card=>withTopicCoverArtwork(card));
 const topicIds=new Set<string>(TOPIC_CATALOG.map(topic=>topic.id));
 export const isTopicCourseId=(id:string):boolean=>topicIds.has(id);
 export const isTopicCourse=(course:Pick<PublishedCourse,'id'|'topic'>):boolean=>Boolean(course.topic)||isTopicCourseId(course.id);
@@ -57,7 +73,7 @@ export function parseTopicHistoryQuery(input:unknown):{ok:true;query:{pageSize:n
  return{ok:true,query:{pageSize:parsed.data.pageSize,cursor}};
 }
 export const topicHistoryRecordSchema=z.object({
- id:z.string().uuid(),courseId:topicCardSchema.shape.id,courseTitle:z.string(),startedAt:z.string().datetime(),endedAt:z.string().datetime(),
+ id:z.string().uuid(),courseId:topicCardSchema.shape.id,courseTitle:z.string(),coverImage:topicCardSchema.shape.coverImage.optional(),startedAt:z.string().datetime(),endedAt:z.string().datetime(),
  endReason:z.enum(['manual','content_completed','time_limit','daily_limit']),elapsedSeconds:z.number().nonnegative(),
  adviceStatus:z.enum(['pending','ready','unavailable']),noteCount:z.number().int().nonnegative(),
 });

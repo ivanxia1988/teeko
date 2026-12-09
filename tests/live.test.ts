@@ -53,6 +53,15 @@ test('classroom and probe select client delegation with no managed Responses wor
   assert(!('responses'in config.delegation));assert(!JSON.stringify(config).includes('API_KEY'));
  }
 });
+test('Live 1.1 uses plain-language backend delegation and Live 1 retains its trigger',()=>{
+ const modelConfig={liveVoice:'gleam',liveBackend:'gpt-6-luna'};
+ const next=buildLiveSession({...modelConfig,liveModel:'gpt-live-1.1'},context);
+ assert.match(next.instructions,/Delegate to the backend immediately when asked to circle/i);
+ assert.doesNotMatch(next.instructions,/SpawnThinking/);
+ assert.equal(next.delegation.type,'client');
+ const previous=buildLiveSession({...modelConfig,liveModel:'gpt-live-1'},context);
+ assert.match(previous.instructions,/Generate <\|SpawnThinking\|> immediately when asked to circle/i);
+});
 test('client delegation cancels acknowledgement, preserves transcript timestamps and executes once',async()=>{
  const h=agentHarness(agentReply({action:{type:'highlight',objectIds:['0-apple'],text:''}}));
  await h.client.start('classroom',context);

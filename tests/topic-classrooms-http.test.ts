@@ -29,3 +29,23 @@ test('topic history accepts only bounded canonical pagination and no client owne
  assert.equal((await handler(new Request(url,{method:'POST',headers:{Origin:'http://localhost'},body:'{}'}))).status,405);
  assert.equal((await handler(new Request('http://localhost/api/v1/topics?accountId=someone'))).status,400);
 });
+
+test('topic letter evidence is a private read for the signed-in account and exact classroom',async()=>{
+ const calls:unknown[][]=[];let signedIn=false;
+ const id='00000000-0000-4000-8000-000000000001';
+ const origin='http://localhost',url=origin+'/api/v1/classrooms/'+id+'/topic-letter';
+ const evidence={classroomId:id,courseVersion:'topic-robot:1',turns:[{stepId:'hello',term:'machine',kind:'reply'}]};
+ const handler=createClassroomHandler({
+  origin,authenticate:async()=>signedIn?{id:'owner',profileComplete:true}:null,providers:()=>[],limit:async()=>{},
+  service:{topicLetterEvidence:async(...args:unknown[])=>{calls.push(args);return evidence;}} as never,
+ });
+ assert.equal((await handler(new Request(url))).status,401);
+ signedIn=true;
+ assert.equal((await handler(new Request(url+'?accountId=another'))).status,400);
+ assert.equal((await handler(new Request(url,{method:'POST',headers:{Origin:origin},body:'{}'}))).status,405);
+ const response=await handler(new Request(url));
+ assert.equal(response.status,200);
+ assert.match(response.headers.get('cache-control')??'',/no-store/);
+ assert.deepEqual(await response.json(),{ok:true,...evidence});
+ assert.deepEqual(calls,[['owner',id]]);
+});

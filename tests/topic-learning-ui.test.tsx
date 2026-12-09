@@ -52,16 +52,24 @@ test('public catalog reads published topics, filters them, and never creates a c
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => { mediaCalls++; throw new Error('must not open'); } } });
   render(<TopicCatalog/>);
   await waitFor(() => assert(screen.getByRole('heading', { name: '会飞又会游的机器人' })));
+  const robot = screen.getByRole('link', { name: '会飞又会游的机器人' });
+  assert.equal(robot.getAttribute('href'), '/topics/topic-robot');
+  assert.equal(robot.querySelector('img')?.getAttribute('src'), '/topic-assets/topic-robot-cover.webp');
+  assert(!screen.queryByText('看看教材'));
   assert(screen.getByRole('heading', { name: '一起准备一次野餐' }));
   assert(!screen.queryByText('选一个感兴趣的主题，和 Teeko 一起读、一起聊。'));
   assert(!screen.queryByText('每个主题都可以独立开始，聊到哪里，由你和 Teeko 一起决定。'));
   assert(!screen.queryByText('企鹅为什么不怕冷？'));
-  fireEvent.click(screen.getByRole('button', { name: '生活' }));
+  assert(!screen.queryByRole('searchbox'), 'search is absent from the public catalog');
+  assert(!screen.queryByRole('combobox'), 'difficulty filtering is absent from the public catalog');
+  const life = screen.getByRole('button', { name: '生活' });
+  fireEvent.click(life);
+  assert.equal(life.getAttribute('aria-pressed'), 'true');
   assert(!screen.queryByRole('heading', { name: '会飞又会游的机器人' }));
+  assert(screen.getByRole('heading', { name: '一起准备一次野餐' }));
   fireEvent.click(screen.getByRole('button', { name: '全部' }));
-  fireEvent.change(screen.getByLabelText('搜索主题或词语'), { target: { value: 'machine' } });
   assert(screen.getByRole('heading', { name: '会飞又会游的机器人' }));
-  assert(!screen.queryByRole('heading', { name: '一起准备一次野餐' }));
+  assert(screen.getByRole('heading', { name: '一起准备一次野餐' }));
   assert(calls.every(call => call.method === 'GET')); assert.equal(mediaCalls, 0);
 });
 
@@ -69,16 +77,39 @@ test('preview is public and beginning conversation preserves the chosen topic th
   const paths: string[] = [];
   render(<TopicDetail topicId="topic-robot" navigate={path => paths.push(path)}/>);
   await waitFor(() => assert(!(screen.getByRole('button', { name: '和 Teeko 一起学' }) as HTMLButtonElement).disabled));
+  assert(screen.getByRole('heading', { level: 1, name: '会飞又会游的机器人' }));
+  const start = screen.getByRole('button', { name: '和 Teeko 一起学' });
+  const objectives = screen.getByRole('heading', { name: '这次我们会…' });
+  assert(start.compareDocumentPosition(objectives) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert(screen.getByRole('article', { name: '教材预览' }));
+  assert.equal(screen.getByRole('img', { name: '会飞又会游的机器人教材插画' }).getAttribute('src'), '/topic-assets/topic-robot-cover.webp');
   assert(screen.getByRole('link', { name: /素材来源/ }));
   assert(!screen.queryByText('READ & DISCOVER'));
   assert(!screen.queryByText('和 Teeko 一起读，再聊聊自己的想法。'));
   assert(!screen.queryByText('开始交流前，登录或注册账号。'));
   assert(!screen.queryByText('查看教师提示词'));
   assert(!screen.queryByRole('heading', { name: 'GPT Live 工具注册' }));
-  fireEvent.click(screen.getByRole('button', { name: '和 Teeko 一起学' }));
+  fireEvent.click(start);
   assert.deepEqual(paths, ['/topics/login?next=%2Ftopics%2Ftopic-robot%3Fstart%3D1']);
   assert(!calls.some(call => call.path.endsWith('/classrooms') || call.path.endsWith('/profile')));
+});
+
+test('catalog and detail display the cover supplied by the published topic', async () => {
+  const original = handler;
+  const cover = { image: '/course-assets/whale-snot-drones/2/cover.webp', width: 1536, height: 1024 };
+  const published = { ...TOPIC_CATALOG[0], id: 'whale-snot-drones', title: '无人机收集鲸鱼鼻涕', coverImage: cover.image, preview: { ...TOPIC_CATALOG[0].preview, ...cover } };
+  handler = call => call.path.endsWith('/topics') ? ok({ topics: [published] }) : original(call);
+
+  const catalog = render(<TopicCatalog/>);
+  const link = await screen.findByRole('link', { name: published.title });
+  assert.equal(link.querySelector('img')?.getAttribute('src'), cover.image);
+  catalog.unmount();
+
+  render(<TopicDetail topicId={published.id}/>);
+  const preview = await screen.findByRole('img', { name: `${published.title}教材插画` });
+  assert.equal(preview.getAttribute('src'), cover.image);
+  assert.equal(preview.getAttribute('width'), String(cover.width));
+  assert.equal(preview.getAttribute('height'), String(cover.height));
 });
 
 test('the authorized preview leads with the wire registration and preserves each prompt verbatim', async () => {
@@ -292,13 +323,31 @@ test('personal history is paginated from saved records and links to the same ses
   render(<TopicProfile/>);
   await waitFor(() => assert(screen.getByRole('link', { name: /会飞又会游的机器人/ })));
   assert.equal(screen.getByRole('link', { name: /会飞又会游的机器人/ }).getAttribute('href'), `/topics/classroom/${id}`);
-  assert(screen.getByText('4 分 15 秒')); assert(screen.getByText('课堂表达与建议可查看'));
+  assert(screen.getByText('4 分 15 秒'));
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   await waitFor(() => assert(screen.getByText('另一条真实记录')));
   assert(calls.some(call => call.path.includes(`cursor=${encodeURIComponent(cursor)}`)));
   fireEvent.click(screen.getByRole('button', { name: '上一页' }));
   await waitFor(() => assert(screen.getByRole('link', { name: /会飞又会游的机器人/ })));
   assert(calls.every(call => call.method === 'GET'));
+});
+
+test('personal history shows the matching topic artwork for a published course', async () => {
+  const original = handler;
+  const record = { ...historyRecord, courseId: 'whale-snot-drones', courseTitle: '无人机收集鲸鱼鼻涕' };
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [record] }) : original(call);
+  render(<TopicProfile/>);
+  const link = await screen.findByRole('link', { name: /无人机收集鲸鱼鼻涕/ });
+  assert.equal(link.querySelector('img')?.getAttribute('src'), '/topic-assets/whale-snot-drones-cover.webp');
+});
+
+test('personal history uses the recorded course version cover before static artwork', async () => {
+  const original = handler;
+  const record = { ...historyRecord, courseId: 'whale-snot-drones', courseTitle: '无人机收集鲸鱼鼻涕', coverImage: '/course-assets/whale-snot-drones/1/cover.webp' };
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [record] }) : original(call);
+  render(<TopicProfile/>);
+  const link = await screen.findByRole('link', { name: /无人机收集鲸鱼鼻涕/ });
+  assert.equal(link.querySelector('img')?.getAttribute('src'), record.coverImage);
 });
 
 test('history empty state contains no demo progress or invented advice and account expiry returns to the personal area', async () => {
@@ -312,13 +361,13 @@ test('history empty state contains no demo progress or invented advice and accou
   await waitFor(() => assert.deepEqual(paths, ['/topics/login?next=%2Ftopics%2Fme']));
 });
 
-test('a finished history job with no expression notes does not claim advice is available', async () => {
+test('a history record remains openable without exposing the expression notes job status', async () => {
   const original = handler;
-  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [{ ...historyRecord, adviceStatus: 'ready', noteCount: 0 }] }) : original(call);
+  handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [{ ...historyRecord, adviceStatus: 'pending', noteCount: 0 }] }) : original(call);
   render(<TopicProfile/>);
-  await waitFor(() => assert(screen.getByText('本次记录已整理')));
-  assert(!screen.queryByText('课堂表达与建议可查看'));
-  assert.equal(screen.getByRole('link', { name: /会飞又会游的机器人/ }).getAttribute('href'), `/topics/classroom/${id}`);
+  const record = await screen.findByRole('link', { name: /会飞又会游的机器人/ });
+  assert.equal(record.getAttribute('href'), `/topics/classroom/${id}`);
+  assert(!screen.queryByText(/建议整理中/));
 });
 
 test('catalog network failure offers a retry rather than displaying static example courses as published', async () => {

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Clock3, LogOut } from 'lucide-react';
-import { topicHistoryResponseSchema, getTopic } from '../../lib/topic-learning';
+import { topicCoverArtwork, topicHistoryResponseSchema } from '../../lib/topic-learning';
 import { z } from 'zod';
 import { AccountRequestError, accountRequest, destination, errorMessage, profileResponse, type ChildProfile } from '../product/account-request';
 import { TopicPreferences } from './topic-preferences';
@@ -47,9 +47,9 @@ export function TopicProfile({ navigate = navigateTopic }: { navigate?: (path: s
         {account.user?.profileComplete && <TopicPreferences/>}
         {account.error ? <TopicMessage title="账号暂时无法连接" retry={account.retry}><p role="alert">{account.error}</p></TopicMessage> : loading || account.loading ? <p className="tk-topic-loading" role="status">正在读取学习记录…</p> : error ? <TopicMessage title="学习记录暂时无法读取" retry={() => { setLoading(true); setError(''); setAttempt(value => value + 1); }}><p role="alert">{error}</p></TopicMessage> : <>
           {history?.activeClassroom && <div className="tk-topic-active"><strong>还有一次学习可以继续</strong><p>回来继续和老师聊，结束后就能查看这次记录。</p><Link className="tk-topic-button is-small" href={`/topics/classroom/${history.activeClassroom.id}`}>继续学习<ArrowRight size={15}/></Link></div>}
-          {!history?.records.length ? <TopicMessage title={page ? '这一页暂时没有记录' : '第一次交流，从感兴趣的主题开始'}><p>学习结束后，这里会保存本次记录和有依据的课后建议。</p><Link href="/topics" className="tk-topic-button">去选一个主题<ArrowRight size={16}/></Link></TopicMessage> : <div className="tk-topic-history-list">{history.records.map(record => {
-            const topic = getTopic(record.courseId);
-            return <Link key={record.id} href={`/topics/classroom/${record.id}`} className="tk-topic-history-card"><TopicCover id={record.courseId} image={topic?.coverImage ?? '/prototype-assets/teeko-head-icon.svg'}/><div><time dateTime={record.endedAt}>{date(record.endedAt)}</time><h3>{record.courseTitle}</h3><p><Clock3 size={13}/>{time(record.elapsedSeconds)}</p><span className={`tk-topic-record-state is-${record.adviceStatus}`}>{record.adviceStatus === 'ready' ? record.noteCount > 0 ? '课堂表达与建议可查看' : '本次记录已整理' : record.adviceStatus === 'pending' ? '建议整理中，可先查看本次记录' : '已保存本次记录'}</span></div><span className="tk-topic-open-record">查看记录<ArrowRight size={15}/></span></Link>;
+          {!history?.records.length ? <TopicMessage title={page ? '这一页暂时没有记录' : '第一次交流，从感兴趣的主题开始'}><p>每次学习结束后，记录会保存在这里。</p><Link href="/topics" className="tk-topic-button">去选一个主题<ArrowRight size={16}/></Link></TopicMessage> : <div className="tk-topic-history-list">{history.records.map(record => {
+            const image = record.coverImage ?? topicCoverArtwork(record.courseId)?.image ?? '/prototype-assets/teeko-head-icon.svg';
+            return <Link key={record.id} href={`/topics/classroom/${record.id}`} className="tk-topic-history-card"><TopicCover image={image}/><div><time dateTime={record.endedAt}>{date(record.endedAt)}</time><h3>{record.courseTitle}</h3><p><Clock3 size={13}/>{time(record.elapsedSeconds)}</p></div><span className="tk-topic-open-record">查看记录<ArrowRight size={15}/></span></Link>;
           })}</div>}
           {(page > 0 || history?.nextCursor) && <nav className="tk-topic-pagination" aria-label="学习记录分页"><button type="button" disabled={page === 0} onClick={() => { setLoading(true); setError(''); setPage(value => value - 1); }}><ArrowLeft size={15}/>上一页</button><span>第 {page + 1} 页</span><button type="button" disabled={!history?.nextCursor} onClick={nextPage}>下一页<ArrowRight size={15}/></button></nav>}
         </>}

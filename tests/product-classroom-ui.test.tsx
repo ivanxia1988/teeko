@@ -10,6 +10,7 @@ function check(value:unknown):asserts value { assert.equal(Boolean(value),true);
 const { render, screen, fireEvent, waitFor, cleanup, act } = await import('@testing-library/react');
 const { Courses } = await import('../components/product/courses.tsx');
 const { Classroom, checkClassroomMicrophone } = await import('../components/product/classroom.tsx');
+const { TopicRecap } = await import('../components/topics/topic-recap.tsx');
 afterEach(cleanup); after(() => dom.window.close());
 export const snapshot: ClassroomSnapshot = {
  id:'10000000-0000-4000-8000-000000000001', course:{id:'picnic',version:'1',title:'一起去野餐',subtitle:"Let's have a picnic!",description:'聊聊喜欢的水果。',words:['apple','banana'],objectives:['认识水果','说说喜欢什么'],durationMinutes:8,pages:[{id:'p1',image:'/course-assets/picnic-v1.svg',width:900,height:720,objects:[{id:'apple',label:'apple',chinese:'苹果',box:{x:.15,y:.3,w:.25,h:.35}}]}],steps:[{id:'find-apple',kind:'select',pageId:'p1',targetId:'apple',english:'Can you find the apple?',chinese:'找出苹果',hint:'Look for the red fruit.',expected:'apple'}]},
@@ -49,7 +50,7 @@ function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boole
   return Response.json({ok:true,classroom:current});
  };
  const voiceFactory:import('../components/product/classroom.tsx').VoiceFactory=options=>{callbacks=options;return{async start(){starts++;if(behavior.holdConnect)return;current={...current,status:'active',revision:current.revision+1};if(behavior.readyFirst){options.onState('connected');options.onSnapshot(current);}else{options.onSnapshot(current);options.onState('connected');}},async stop(){stops++;if(behavior.waitForClose)await behavior.waitForClose;if(behavior.pauseOnStop)current={...current,status:'paused',revision:current.revision+1};options.onState('closed');},dispose(){disposes++;},setMuted(value){muted.push(value);},sendText(){},sendPoint(value:{contextKey:string;objectId:string}){points.push(value);return behavior.pointResult!==false;},chalkDisplayed(id){chalkReceipts.push(id);return true;},chalkExpired(id){chalkExpired.push(id);},sendInteraction(value){interactions.push(value);return true;},startVision(){visionStarts++;options.onVisionState?.({status:'starting',generation:visionStarts});return true;},stopVision(){visionStops++;options.onVisionState?.({status:'off',generation:visionStarts});}};};
- return{calls,muted,points,interactions,chalkReceipts,chalkExpired,chalk(value:import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null){callbacks?.onChalk?.(value);},voiceFactory,checkMicrophone:async()=>true,get visionStarts(){return visionStarts;},get visionStops(){return visionStops;},vision(value:import('../lib/classroom-vision').ClassroomVisionState){callbacks?.onVisionState?.(value);},get starts(){return starts;},get stops(){return stops;},get disposes(){return disposes;},disconnect(next:ClassroomSnapshot,state:'closed'|'error'='closed'){current=next;callbacks?.onState(state);},emit(next:ClassroomSnapshot){current=next;callbacks?.onSnapshot(next);},fail(next:ClassroomSnapshot,failure:import('../lib/classroom-voice-errors').ClassroomVoiceFailure={code:'provider_error',message:'语音服务返回异常，课堂连接已停止，请重新连接。'}){current=next;callbacks?.onFailure?.(failure);callbacks?.onError(failure.message);callbacks?.onState('error');}};
+ return{calls,muted,points,interactions,chalkReceipts,chalkExpired,chalk(value:import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null){callbacks?.onChalk?.(value);},voiceFactory,checkMicrophone:async()=>true,get visionStarts(){return visionStarts;},get visionStops(){return visionStops;},vision(value:import('../lib/classroom-vision').ClassroomVisionState){callbacks?.onVisionState?.(value);},level(role:'child'|'teacher',level:number){callbacks?.onLevel(role,level);},get starts(){return starts;},get stops(){return stops;},get disposes(){return disposes;},disconnect(next:ClassroomSnapshot,state:'closed'|'error'='closed'){current=next;callbacks?.onState(state);},emit(next:ClassroomSnapshot){current=next;callbacks?.onSnapshot(next);},fail(next:ClassroomSnapshot,failure:import('../lib/classroom-voice-errors').ClassroomVoiceFailure={code:'provider_error',message:'语音服务返回异常，课堂连接已停止，请重新连接。'}){current=next;callbacks?.onFailure?.(failure);callbacks?.onError(failure.message);callbacks?.onState('error');}};
 }
 
 test('a topic classroom opened directly starts voice on a click without a separate mic check',async()=>{
@@ -104,20 +105,67 @@ test('topic classroom keeps teacher circles and audio controls without learner p
  assert.equal(f.points.length,0);assert.equal(f.interactions.length,0);
 });
 
-test('topic classroom saves an ended session and exposes its actual expression advice and topic records',async()=>{
- const f=fixture(),baseFetch=globalThis.fetch;let noteReads=0;
+test('topic classroom shows actual microphone level and keeps the bars idle while muted',async()=>{
+ const f=fixture();
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+ const meter=await screen.findByRole('img',{name:'你的麦克风音量'});
+ const heights=()=>Array.from(meter.querySelectorAll('i'),bar=>Number.parseFloat(bar.style.height));
+ assert.deepEqual(heights(),[5,5,5,5]);
+ act(()=>f.level('teacher',.08));
+ assert.deepEqual(heights(),[5,5,5,5]);
+ act(()=>f.level('child',.08));
+ assert.ok(heights().every(height=>height>5));
+ fireEvent.click(screen.getByRole('button',{name:'关闭麦克风'}));
+ act(()=>f.level('child',.08));
+ assert.deepEqual(heights(),[5,5,5,5]);
+});
+
+test('topic classroom saves the session and opens the teacher letter with practice',async()=>{
+ const step={...snapshot.course.steps[0],hint:'You can say: I see an apple.'};
+ const f=fixture({...snapshot,course:{...snapshot.course,steps:[step]}});
+ const readClassroom=globalThis.fetch;
+ let letterReads=0;
  globalThis.fetch=async(input,init)=>{
-  if(String(input).includes('/notes?')){noteReads++;return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',entries:[],nextCursor:null,coverage:'captured_sources',preparation:'ready'});}
-  return baseFetch(input,init);
+  if(String(input).endsWith('/topic-letter')){
+   letterReads++;
+   return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[]});
+  }
+  return readClassroom(input,init);
  };
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ assert.equal(letterReads,0);
  fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));fireEvent.click(screen.getByRole('button',{name:'结束并保存'}));
- await waitFor(()=>check(screen.getByRole('heading',{name:'Teeko 给你的表达建议'})));
- await waitFor(()=>check(screen.getByText('这节课还没有可回看的表达参考。')));
- assert.equal(noteReads,1);
+ const letter=await screen.findByRole('article',{name:'Teeko 的课后信'});
+ await screen.findByText('I see an apple.');
+ assert.equal(letterReads,1);
+ assert.match(letter.textContent??'',/Mia/);
+ assert.match(letter.textContent??'',/Teeko 老师/);
+ assert(!screen.queryByRole('heading',{name:'值得再练的表达'}));
+ assert(!screen.queryByText('这次看过的内容'));
  assert.equal(screen.getByRole('link',{name:/查看我的学习记录/}).getAttribute('href'),'/topics/me');
  assert.equal(screen.getByRole('link',{name:/再选一个感兴趣的主题/}).getAttribute('href'),'/topics');
+ assert(!f.calls.some(call=>call.path.includes('/notes?')));
+});
+
+test('topic recap waits for its own evidence and can retry a failed read',async()=>{
+ const step={...snapshot.course.steps[0],hint:'You can say: I see an apple.'};
+ let respond!: (response:Response)=>void;
+ const pending=new Promise<Response>(resolve=>{respond=resolve;});
+ let reads=0;
+ globalThis.fetch=async()=>{
+  reads++;
+  if(reads===1)return pending;
+  return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[]});
+ };
+ render(<TopicRecap state={{...snapshot,course:{...snapshot.course,steps:[step]},status:'ended',elapsedSeconds:50}}/>);
+ check(screen.getByRole('status').textContent?.includes('写信'));
+ await act(async()=>respond(Response.json({ok:true,classroomId:'10000000-0000-4000-8000-000000000002',courseVersion:'picnic:1',turns:[]})));
+ fireEvent.click(await screen.findByRole('button',{name:'重新读取'}));
+ await screen.findByText('I see an apple.');
+ assert.equal(reads,2);
+ assert(!screen.queryByRole('button',{name:'重新读取'}));
 });
 
 test('topic classroom retains its own return route on expired login and confirmed exit',async()=>{

@@ -11,6 +11,7 @@ export type PublishedCourse = {
   id: string; version: string; title: string; subtitle: string; description: string;
   words: string[]; objectives: string[]; durationMinutes: number;
   pages: BookPage[]; steps: LessonStep[];
+  cover?: {image:string;width:number;height:number};
   reading?: {sourceTitle:string;sourceUrl:string;attribution:string};
   topic?: {category:'science'|'life';difficulty:'starter'|'intermediate'};
   sessionLimitSeconds?: number;

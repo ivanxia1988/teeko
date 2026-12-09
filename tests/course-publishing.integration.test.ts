@@ -113,6 +113,39 @@ test('course exports select the active release or a published version and never 
   assert.deepEqual(await service.exportPublished(body.course.id), expected);
 });
 
+test('publishing and local sync retain the versioned cover bytes without exposing drafts', { skip: !database }, async t => {
+  const { service: source } = await fixture(t);
+  const { service: destination } = await fixture(t);
+  const body = upload('1');
+  const older = await source.stage(body, 'mcp:grok');
+  await source.publish(older.importId, 'mcp:grok');
+
+  const newer = upload('2');
+  const cover = { image: `/course-assets/${newer.course.id}/2/cover.webp`, width: 300, height: 200 };
+  const { default: sharp } = await import('sharp');
+  const bytes = await sharp({ create: { width: cover.width, height: cover.height, channels: 3, background: '#d7ebe8' } }).webp().toBuffer();
+  const coverBase64 = bytes.toString('base64');
+  const draft = await source.stage({
+    ...newer, course: { ...newer.course, cover }, assets: { ...newer.assets, 'cover.webp': coverBase64 },
+  }, 'mcp:grok');
+  assert.equal(await source.getPublishedAsset(newer.course.id, '2', 'cover.webp'), null);
+  assert.equal((await source.getDraftAsset(draft.importId, 'cover.webp'))?.contentType, 'image/webp');
+  assert.equal(await source.exportPublished(newer.course.id, '2'), null);
+
+  const released = await source.publish(draft.importId, 'mcp:grok');
+  assert.deepEqual(released.manifest.cover, cover);
+  assert.deepEqual((await source.listPublished())[0]?.cover, cover);
+  const exported = await source.exportPublished(newer.course.id);
+  assert(exported);
+  assert.equal(exported.assets['cover.webp'], coverBase64);
+  assert.deepEqual((await destination.installSynced(exported, 'course-sync')).manifest.cover, cover);
+  const asset = await destination.getPublishedAsset(newer.course.id, '2', 'cover.webp');
+  assert.equal(asset?.contentType, 'image/webp');
+  assert.deepEqual(Buffer.from(asset!.bytes), bytes);
+  assert.equal(await source.getPublishedAsset(newer.course.id, '1', 'cover.webp'), null);
+  assert.deepEqual(await source.exportPublished(newer.course.id, '1'), { ...body, course: older.manifest });
+});
+
 test('local sync can install older versions and safely repeats without replacing immutable content', { skip: !database }, async t => {
   const { service, pool } = await fixture(t);
   const newer = await service.installSynced(upload('3'), 'course-sync');

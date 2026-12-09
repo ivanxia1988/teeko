@@ -28,6 +28,29 @@ test('upload accepts a validated classroom manifest with the bundled topic defau
   assert.equal(publishedCourseSchema.safeParse(checked.course).success, true);
 });
 
+test('upload accepts a declared WebP cover alongside the lesson pages', async () => {
+  const upload = whaleUpload();
+  const cover = { image: '/course-assets/whale-snot-drones/2/cover.webp', width: 300, height: 200 };
+  const bytes = await sharp({ create: { width: cover.width, height: cover.height, channels: 3, background: '#d7ebe8' } }).webp().toBuffer();
+  upload.course.cover = cover;
+  upload.assets['cover.webp'] = bytes.toString('base64');
+
+  const checked = await validateUploadedCoursePackage(upload);
+  assert.deepEqual(checked.course.cover, cover);
+  assert.equal(checked.assets.get('cover.webp')?.contentType, 'image/webp');
+  assert.deepEqual(Buffer.from(checked.assets.get('cover.webp')!.bytes), bytes);
+  assert.deepEqual(publishedCourseSchema.parse(checked.course).cover, cover);
+
+  await assert.rejects(validateUploadedCoursePackage({
+    ...upload, course: { ...upload.course, cover: { ...cover, width: 600, height: 400 } },
+  }), (error: unknown) => error instanceof CoursePublishingError &&
+    error.issues?.some(issue => issue.startsWith('cover.image: actual image dimensions')) === true);
+
+  upload.assets['unused.webp'] = upload.assets['cover.webp'];
+  await assert.rejects(validateUploadedCoursePackage(upload), (error: unknown) =>
+    error instanceof CoursePublishingError && error.issues?.some(issue => issue.startsWith('assets:')) === true);
+});
+
 test('upload preserves explicit learner camera flags and leaves ordinary camera readings unflagged', async () => {
   const upload = whaleUpload();
   upload.course.steps[0].reading.usesLearnerCamera = true;

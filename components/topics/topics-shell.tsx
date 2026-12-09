@@ -36,8 +36,8 @@ export function TopicMessage({ title, children, retry }: { title: string; childr
   return <section className="tk-topic-message"><BookOpen size={34} strokeWidth={1.4}/><h2>{title}</h2>{children}{retry && <button type="button" className="tk-topic-button" onClick={retry}><RotateCcw size={16}/>重新读取</button>}</section>;
 }
 
-export function TopicCover({ id, image, className = '' }: { id: string; image: string; className?: string }) {
-  return id === 'topic-robot' ? <div className={`tk-topic-cover is-robot ${className}`} role="img" aria-label="会飞又会游的机器人插画"/> : <div className={`tk-topic-cover ${className}`}><img src={image} alt=""/></div>;
+export function TopicCover({ image, className = '' }: { image: string; className?: string }) {
+  return <div className={`tk-topic-cover ${className}`}><img src={image} alt="" loading="lazy" decoding="async"/></div>;
 }
 
 export function TopicBackLink() { return <Link className="tk-topic-back" href="/topics"><ArrowRight size={15}/>回到主题</Link>; }

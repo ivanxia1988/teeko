@@ -114,9 +114,11 @@ test('GPT Live receives one usable teacher phrase for each authored mark on the 
 test('the robot warms up before its dedicated highlight teaching cue', () => {
   const fixture = teacherSnapshot({ course: TOPIC_ROBOT_COURSE, stepIndex: 0 });
   const snapshot = { ...fixture, preferences: { ...fixture.preferences, provider: 'openai' as const } };
-  const prompt = buildClassroomVoicePrompt(snapshot, 'gpt-live-1', null);
-  assert.ok(prompt.highlightModel);
-  assert.match(prompt.initialCue, /warm-up/i);
-  assert.match(buildClassroomVoicePrompt(snapshot,'gpt-live-1',null,readTeachingState({topicWarmupReplies:2},'starter')).initialCue,/wings/i);
+  for (const model of ['gpt-live-1', 'gpt-live-1.1']) {
+    const prompt = buildClassroomVoicePrompt(snapshot, model, null);
+    assert.ok(prompt.highlightModel, model);
+    assert.match(prompt.initialCue, /warm-up/i);
+    assert.match(buildClassroomVoicePrompt(snapshot, model, null, readTeachingState({topicWarmupReplies:2},'starter')).initialCue, /wings/i);
+  }
   assert.equal(contextGuidance(snapshot), undefined);
 });
