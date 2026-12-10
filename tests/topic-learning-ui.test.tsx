@@ -1,4 +1,5 @@
 import React from 'react';
+import { version } from '../package.json';
 import test, { after, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -51,6 +52,7 @@ test('public catalog reads published topics, filters them, and never creates a c
   let mediaCalls = 0;
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => { mediaCalls++; throw new Error('must not open'); } } });
   render(<TopicCatalog/>);
+  assert(screen.getByText(`Teeko v${version}`));
   await waitFor(() => assert(screen.getByRole('heading', { name: '会飞又会游的机器人' })));
   const robot = screen.getByRole('link', { name: '会飞又会游的机器人' });
   assert.equal(robot.getAttribute('href'), '/topics/topic-robot');

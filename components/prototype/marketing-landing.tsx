@@ -1,5 +1,6 @@
 'use client';
 
+import { ProductVersion } from '../product/product-version';
 import { useRef, useState, type MouseEvent } from 'react';
 import { ArrowDown, ArrowRight, BookOpen, CameraOff, Check, ChevronDown, FileText, Image as ImageIcon, Lightbulb, MessageCircle, Mic, MousePointer2, Pencil, Undo2 } from 'lucide-react';
 import './marketing-landing.css';
@@ -80,6 +81,6 @@ export function MarketingLanding({ invitation, onInvitationChange, onInvitationS
       <section className="pl-invitation" aria-labelledby="pl-invitation"><img src="/prototype-assets/pose-idle-listening.svg" alt="" className="pl-invitation-bird" loading="lazy" /><div><p className="pl-section-number">03 / 一起试试</p><h2 id="pl-invitation" tabIndex={-1}>如果你也想给孩子试试。</h2><p>目前通过邀请码开放。<br />邀请码由我私下分享，欢迎带着真实的使用感受回来聊聊。</p></div><form className="pl-invite-form" aria-busy={invitation.busy || undefined} noValidate onSubmit={event => { event.preventDefault(); onInvitationSubmit(); }}><label htmlFor="pl-invite-code">邀请码<input id="pl-invite-code" name="invitation" disabled={invitation.busy} value={invitation.code} onChange={event => onInvitationChange(event.target.value)} maxLength={100} placeholder="输入你收到的邀请码" autoComplete="off" autoCapitalize="characters" spellCheck={false} aria-invalid={!!invitation.error} aria-describedby={invitation.error ? 'pl-invite-error' : undefined} /></label>{invitation.error && <p id="pl-invite-error" className="pl-invite-error" role="alert">{invitation.error}</p>}<button type="submit" className="pl-button" disabled={invitation.busy}>{invitation.busy ? <span role="status">正在验证…</span> : '验证并继续'}<ArrowRight size={18} /></button>{loginHref ? <a className="pl-existing" href={loginHref}>已有账号？<span>登录</span></a> : <button type="button" className="pl-existing" onClick={() => onEnter?.('login')}>已有账号？<span>登录</span></button>}</form></section>
       <section className="pl-faq" aria-labelledby="pl-faq-heading"><h2 id="pl-faq-heading">你可能还想问</h2><div>{QUESTIONS.map((item, index) => <div className="pl-faq-item" key={item.title}><button type="button" aria-expanded={question === index} aria-controls={`pl-faq-${index}`} onClick={() => setQuestion(question === index ? null : index)}><span>{item.title}</span><ChevronDown size={16} /></button><p id={`pl-faq-${index}`} hidden={question !== index}>{item.answer}</p></div>)}</div><BookOpen className="pl-faq-decoration" size={90} strokeWidth={.7} aria-hidden="true" /></section>
     </main>
-    <footer className="pl-footer"><Wordmark onClick={() => scroll.current?.scrollTo({ top: 0, behavior: 'instant' })} /><p>边陪孩子学，边把工具做好。</p><button type="button" onClick={onAgreement}>用户协议</button></footer>
+    <footer className="pl-footer"><Wordmark onClick={() => scroll.current?.scrollTo({ top: 0, behavior: 'instant' })} /><p>边陪孩子学，边把工具做好。</p><ProductVersion /><button type="button" onClick={onAgreement}>用户协议</button></footer>
   </div>;
 }

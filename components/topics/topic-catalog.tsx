@@ -1,5 +1,6 @@
 'use client';
 
+import { ProductVersion } from '../product/product-version';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
@@ -46,6 +47,7 @@ export function TopicCatalog() {
           </Link>;
         })}
       </section>}
+      <footer className="tk-topic-version"><ProductVersion /></footer>
     </div>
   </main>;
 }
