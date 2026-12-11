@@ -33,7 +33,7 @@ function pcm(value: number, ms: number) {
 }
 
 async function fixture(t: TestContext, options: {
-  cameraObservation?:string;visualNow?:()=>number;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
+  cameraResponses?:boolean;manualCameraAcknowledgement?:boolean;cameraObservation?:string;visualNow?:()=>number;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
   provider?: 'openai' | 'qwen'; delayCreate?: boolean; delayAttach?: boolean; responseProgressMs?: number; delayHangup?: boolean;
 } = {}) {
   const id = randomUUID(), provider = options.provider ?? 'openai';
@@ -43,7 +43,7 @@ async function fixture(t: TestContext, options: {
   if(options.language)snapshot.preferences.language=options.language;
   const instructions = 'Private classroom policy fixture.';
   const app = createServer(), providerHttp = createServer();
-  let observationCalls=0;
+  let observationCalls=0, configuredDelegation:unknown;
   const providerEvents: Event[] = [], browserEvents: Event[] = [], journal: unknown[] = [];
   const transcripts: Parameters<VoiceLease['transcript']>[0][] = [], started: string[] = [];
   const httpCalls: string[] = [];
@@ -64,6 +64,10 @@ async function fixture(t: TestContext, options: {
     socket.on('message', data => {
       const event: Event = JSON.parse(data.toString());
       providerEvents.push(event);
+      if(!options.manualCameraAcknowledgement && event.type==='session.commentary.append' && String(event.content).includes('Camera acknowledgement')){
+        send({type:'session.commentary.appended',client_event_id:event.event_id});
+        send({type:'session.output_transcript.delta',delta:"Okay, let me take a look."});
+      }
       if (event.type === 'session.close') send({ type: 'session.closed' });
       if (event.type === 'session.update' && provider === 'qwen') send({ type: 'session.updated' });
     });
@@ -77,6 +81,7 @@ async function fixture(t: TestContext, options: {
   const connect = () => new WebSocket('ws://127.0.0.1:' + address.port);
   const lease: VoiceLease = {
     id, epoch: 1, provider, instructions, initialCue: 'Greet the learner.', remainingMs: 600_000, snapshot,
+    ...(options.cameraResponses?{gptRobotHighlight:{model:'fixture-backend',apply:async()=>false}}:{}),
     ...(options.cameraObservation ? {observe:async(_input,signal)=>{observationCalls++;await options.onObserve?.(signal);return {visible:true,description:options.cameraObservation!};}} : {}),
     heartbeat: async () => revoked ? null : { snapshot, instructions },
     started: async value => { started.push(value); },
@@ -95,7 +100,7 @@ async function fixture(t: TestContext, options: {
       model: provider === 'qwen' ? 'qwen3.8-omni-flash-realtime' : 'gpt-live-1',
       voice: provider === 'qwen' ? 'Tina' : 'gleam', workspaceId: 'workspace', region: 'cn-beijing' }),
     connect: () => { legacyConnections++; return connect(); },
-    createDirectCall: optionsForCall => createGptDirectCall({
+    createDirectCall: optionsForCall => {configuredDelegation=optionsForCall.session.delegation;return createGptDirectCall({
       ...optionsForCall, connect, fetcher: async input => {
         const path = new URL(String(input)).pathname;
         httpCalls.push(path);
@@ -106,7 +111,7 @@ async function fixture(t: TestContext, options: {
         if (options.delayCreate) await createGate;
         return Response.json({ session: { id: sessionId }, transport: { type: 'webrtc', sdp } }, { status: 201 });
       },
-    }),
+    });},
     responseProgressMs: options.responseProgressMs, heartbeatMs: 60_000, startupMs: 5000, utteranceSettleMs: 20, closeMs: 25, silencePromptEnabled: false,
   });
   app.listen(0, '127.0.0.1');
@@ -143,7 +148,7 @@ async function fixture(t: TestContext, options: {
     await until(() => received('ready').length > 0, 'Direct classroom did not become ready');
   };
   return {
-    id, send, fromProvider, received, offer, connected, httpCalls, providerEvents, browserEvents,get observationCalls(){return observationCalls;},
+    id, send, fromProvider, received, offer, connected, httpCalls, providerEvents, browserEvents,get observationCalls(){return observationCalls;},get delegation(){return configuredDelegation;},
     transcripts, journal, started, instructions, allowCreate, allowAttach, allowHangup, shutdown,
     get attaching() { return attaching; }, get released() { return released; },
     get legacyConnections() { return legacyConnections; },
@@ -515,4 +520,121 @@ for(const scenario of ['slow','expired'] as const)test('scoped camera answer aft
   await until(()=>contexts().length===3,'Next learner request could not obtain a new image');ack(contexts()[2]);
   await until(()=>answers().length===2,'Next fresh request was not answered');
   assert.equal(f.observationCalls,2);assert(String(answers()[1].content).includes('fixture-visible'));
+});
+
+
+for(const route of ['client','responses'] as const)test('appearance request announces before the single camera tool capture and returns only current evidence: '+route,async t=>{
+  const f=await fixture(t,{cameraResponses:route==='responses',cameraObservation:'A blue cap is visible.',manualCameraAcknowledgement:true});
+  const delegate=(id:string)=>{
+    f.fromProvider({type:'session.delegation.created',delegation:{target:route,id,response_id:'resp_'+id}});
+    if(route==='responses'){
+      const nested=(event:object)=>f.fromProvider({type:'response.event',delegation_id:id,event});
+      nested({type:'response.created',response:{id:'resp_'+id}});
+      nested({type:'response.output_item.done',response_id:'resp_'+id,item:{type:'function_call',status:'completed',name:'inspect_learner_camera',call_id:'call_'+id,arguments:'{}'}});
+      nested({type:'response.completed',response:{id:'resp_'+id}});
+    }
+  };
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  assert(f.providerEvents.some(e=>e.type==='session.thinking.append'&&String(e.content).includes('"cameraToolAvailable":true')));
+  if(route==='responses')assert.match(JSON.stringify(f.delegation),/inspect_learner_camera/);
+  else assert.equal((f.delegation as Event).type,'client');
+  delegate('ordinary');await f.barrier();assert.equal(f.received('vision.capture').length,0);
+  f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
+  f.fromProvider({type:'session.input_transcript.delta',delta:'How I look'});
+  f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
+  await until(()=>f.providerEvents.some(e=>e.type==='session.commentary.append'&&String(e.content).includes('Camera acknowledgement')),'no spoken preamble');
+  const ack=f.providerEvents.find(e=>e.type==='session.commentary.append'&&String(e.content).includes('Camera acknowledgement'));
+  assert.equal(f.received('vision.capture').length,0);
+  delegate('camera_intent');
+  f.fromProvider({type:'session.commentary.appended',client_event_id:ack!.event_id});
+  await f.barrier();assert.equal(f.received('vision.capture').length,0);
+  f.fromProvider({type:'session.output_transcript.delta',delta:'Sure, let me take a look.'});
+  await until(()=>f.received('vision.capture').length===1,'no authorized capture');
+  delegate('camera_intent');
+  const requestId=f.received('vision.capture')[0].requestId;
+  const image=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
+  f.send({type:'vision.frame',generation:1,sequence:1,requestId,image});
+  await until(()=>f.received('vision.state').some(e=>e.status==='sharing'),'no observed frame');
+  const context=f.providerEvents.find(e=>String(e.content).includes('A blue cap is visible.'));
+  assert(context);f.fromProvider({type:'session.thinking.appended',client_event_id:context.event_id});
+  await until(()=>f.providerEvents.some(e=>e.type==='session.commentary.append'&&String(e.content).includes('A blue cap is visible.')),'no camera answer');
+  assert.equal(f.received('vision.capture').length,1);assert.equal(f.observationCalls,1);
+  assert(f.journal.some(e=>(e as Event).name==='inspect_learner_camera'&&(e as Event).status==='confirmed'&&((e as Event).details as Event).source==='model'));
+  if(route==='responses')assert(f.providerEvents.some(e=>e.type==='response.item.create'&&JSON.stringify(e.item).includes('A blue cap is visible.')));
+  assert(!JSON.stringify(f.journal).includes('A blue cap'));
+});
+
+for(const input of ['PCM gap','late final'] as const)test('six recognized fragments and an acknowledgement authorize one current camera frame: '+input,async t=>{
+  const f=await fixture(t,{cameraObservation:'Blue glasses.',manualCameraAcknowledgement:true});
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,350)});
+  for(const delta of ['你','能','看看','我','长什么','样子吗'])f.fromProvider({type:'session.input_transcript.delta',delta});
+  f.fromProvider({type:'session.output_transcript.delta',delta:'好的，我来看看你现在的样子。'});
+  if(input==='late final'){
+    // Keep the last mirrored PCM packet fresh, with insufficient mirrored silence duration to finalize yet.
+    for(let i=0;i<8;i++){await delay(180);f.fromProvider({type:'session.input_audio.append',audio:pcm(0,100)});}
+  }
+  await until(()=>f.received('vision.capture').length===1,'A verified spoken request was lost in the PCM gap');
+  assert.equal(f.transcripts.filter(x=>x.role==='child').length,0);
+  assert.equal(f.providerEvents.filter(e=>e.type==='session.commentary.append'&&String(e.content).includes('Camera acknowledgement')).length,0);
+  if(input==='late final'){
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(0,500)});
+    await until(()=>f.transcripts.filter(x=>x.role==='child').length===1,'normal classroom final did not arrive');
+  }
+  const req=f.received('vision.capture')[0];
+  const image=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
+  f.send({type:'vision.frame',generation:1,sequence:1,requestId:req.requestId,image});
+  await until(()=>f.providerEvents.some(e=>String(e.content).includes('Blue glasses.')),'Late final revoked the current requested image');
+  assert.equal(f.received('vision.capture').length,1);
+});
+
+for(const stop of ['changed mind','unrelated','camera closed','new speech'] as const)test('incomplete input cannot authorize a stale or unwanted camera shot: '+stop,async t=>{
+  const f=await fixture(t,{cameraObservation:'Private fixture.',manualCameraAcknowledgement:true});
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,350)});
+  f.fromProvider({type:'session.input_transcript.delta',delta:stop==='unrelated'?'The robot looks great.':'你看这个'});
+  f.fromProvider({type:'session.output_transcript.delta',delta:'好的，我来看看。'});
+  if(stop==='changed mind')f.fromProvider({type:'session.input_transcript.delta',delta:'不，别看了'});
+  if(stop==='camera closed')f.send({type:'vision.stop',generation:1});
+  if(stop==='new speech'){
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(1500,200)});
+    f.fromProvider({type:'session.input_transcript.delta',delta:'不对，是请看课本。'});
+  }
+  f.fromProvider({type:'session.delegation.created',delegation:{target:'client',id:'stale_camera'}});
+  await delay(1550);
+  assert.equal(f.received('vision.capture').length,0);assert.equal(f.observationCalls,0);
+});
+
+test('old classroom confirmations and unrelated speech or audio cannot acknowledge a new camera request',async t=>{
+  const f=await fixture(t,{cameraObservation:'Private fixture.',manualCameraAcknowledgement:true});
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,200)});
+  f.fromProvider({type:'session.input_transcript.delta',delta:'How'});
+  f.fromProvider({type:'session.output_transcript.delta',delta:'Let me take a look.'});
+  f.fromProvider({type:'session.input_transcript.delta',delta:' I look'});
+  f.fromProvider({type:'session.output_transcript.delta',delta:'Let me check your answer.'});
+  f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
+  await until(()=>f.providerEvents.some(e=>String(e.content).includes('Camera acknowledgement')),'new spoken preamble was skipped');
+  const cue=f.providerEvents.find(e=>String(e.content).includes('Camera acknowledgement'))!;
+  f.fromProvider({type:'session.commentary.appended',client_event_id:cue.event_id});
+  f.fromProvider({type:'session.output_transcript.delta',delta:"I cannot look at you."});
+  f.fromProvider({type:'session.output_audio.delta',delta:pcm(1200,100)});
+  await delay(1250);
+  assert.equal(f.received('vision.capture').length,0);
+  f.fromProvider({type:'session.output_transcript.delta',delta:" Okay, let me take a look at you."});
+  await until(()=>f.received('vision.capture').length===1,'current camera acknowledgement was ignored');
+});
+
+test('a pause within quoted speech cannot turn the quoted suffix into camera consent',async t=>{
+  const f=await fixture(t,{cameraObservation:'Private fixture.',manualCameraAcknowledgement:true});
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  const pcmEvent=(value:number,ms:number)=>f.fromProvider({type:'session.input_audio.append',audio:pcm(value,ms)});
+  pcmEvent(2000,200);
+  f.fromProvider({type:'session.input_transcript.delta',delta:'She asked what to say: '});
+  for(let i=0;i<6;i++){await delay(175);pcmEvent(0,175);}
+  pcmEvent(2000,200);
+  f.fromProvider({type:'session.input_transcript.delta',delta:'How I look'});
+  f.fromProvider({type:'session.output_transcript.delta',delta:'Okay, let me take a look.'});
+  f.fromProvider({type:'session.delegation.created',delegation:{target:'client',id:'quoted_camera'}});
+  await delay(1450);assert.equal(f.received('vision.capture').length,0);
 });

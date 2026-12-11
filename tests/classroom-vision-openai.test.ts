@@ -7,6 +7,16 @@ const input = {image,contextKey:'classroom:1:0',objective:'Find a red object.'};
 const signal = () => new AbortController().signal;
 const result = (observation:unknown={visible:true,description:'A person is holding a red book.'}) => ({status:'completed',output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:JSON.stringify(observation)}]}]});
 const fakeFetch = (body:unknown):typeof fetch => async()=>Response.json(body);
+test('camera observations may describe neutral visible appearance without rating how a person looks',async()=>{
+ const description='A person is wearing glasses and a blue shirt.';
+ const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async(_url,init)=>{
+  const {instructions}=JSON.parse(String(init?.body));
+  assert.match(instructions,/clothing|glasses/);assert.match(instructions,/attractiveness/);
+  return Response.json(result({visible:true,description}));
+ }});
+ assert.deepEqual(await observer(input,signal()),{visible:true,description});
+});
+
 test('vision failures expose fixed diagnostic reasons without provider response content',async()=>{
  for(const [status,code] of [[401,'vision_authentication'],[429,'vision_rate_limited'],[503,'vision_provider_unavailable']] as const){
   const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async()=>new Response('PRIVATE_PROVIDER_BODY',{status})});

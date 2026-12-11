@@ -70,9 +70,9 @@ export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: st
   };
 }
 
-export function gptClassroomDelegation(snapshot: ClassroomSnapshot, highlightModel?: string | null) {
+export function gptClassroomDelegation(snapshot: ClassroomSnapshot, highlightModel?: string | null, camera=false) {
   return highlightModel
-    ? {...liveHighlightDelegation(highlightModel, snapshot), acknowledgement_delay_ms: 800}
+    ? {...liveHighlightDelegation(highlightModel, snapshot, camera), acknowledgement_delay_ms: 800}
     : {type: 'client' as const, acknowledgement_delay_ms: 800};
 }
 

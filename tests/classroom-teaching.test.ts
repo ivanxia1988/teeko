@@ -17,6 +17,23 @@ test('only explicit questions about the learner camera are recognized',()=>{
   assert.equal(requestedLearnerCamera(text),false,text);
  }
 });
+test('a learner asking what they look like requests their own camera',()=>{
+ for(const text of [
+  'How I look','How do I look?','What do I look like?','What I look like right now?',
+  'Teacher, can you tell me what I look like?','Describe my appearance on camera, please.',
+  'What does my face look like?','Could you look at me and tell me how I look?',
+  '你看我长什么样子','你看我是长什么样子','你能看看我现在的样子吗','你看一下我长什么样子',
+  '老师，你能不能看看我长什么样？','我长什么样','我现在长什么样子？','请描述一下我现在的样子。',
+  '你看我长得怎么样？','你能看到我长啥样吗？','你看看我是什么样子的？','我今天看起来怎么样？',
+ ])assert.equal(requestedLearnerCamera(text),true,text);
+ for(const text of [
+  'How I look at this problem','I don’t care how I look','Who do I look like?',
+  'Can you guess my age?','What does the robot look like?', 'She asked, “What do I look like?”',
+  '“How I look”','别看我长什么样子','她问我长什么样','你看课本上的我长什么样子',
+  '猜猜我是谁','你觉得我好看吗','我想知道长什么样用英语怎么说','我现在的样子',
+ ])assert.equal(requestedLearnerCamera(text),false,text);
+});
+
 test('a deictic invitation may be followed by a camera question without creating an open-ended upload trigger',()=>{
  for(const text of [
   '老师，你看这个！请告诉我摄像头画面里有什么。','你看一下这个，说说我的镜头里面能看到什么呀？',

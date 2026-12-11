@@ -31,7 +31,9 @@ test('GPT registers the strict Responses function and limits teaching to active 
   assert.equal(settings.responses.tool_choice, 'auto');
   assert.equal(settings.responses.parallel_tool_calls, false);
   assert.deepEqual(settings.responses.tools.map(tool => [tool.type, tool.name, tool.strict]), [['function', 'highlight_objects', true]]);
-  assert.deepEqual(settings.responses.tools[0].parameters.properties.objectId.enum, ['wings']);
+  const highlight = settings.responses.tools[0];
+  assert(highlight.name === 'highlight_objects');
+  assert.deepEqual(highlight.parameters.properties.objectId.enum, ['wings']);
   assert.match(settings.responses.instructions, /first output must be one call/);
   assert.match(settings.responses.instructions, /wings.*move through the air/i);
   for (const version of ['1', '2', '3']) {
@@ -122,4 +124,46 @@ test('unrelated and failed delegation events cannot update the classroom', async
     await flush();
     assert.deepEqual(actions, []); assert.deepEqual(sent, []);
   } finally {bridge.close();}
+});
+
+test('camera-enabled Responses receives the current observation for its named tool and does not duplicate the voice answer',async()=>{
+  const settings=liveHighlightDelegation('test-backend',snapshot,true);
+  assert.deepEqual(settings.responses.tools.map(tool=>tool.name),['highlight_objects','inspect_learner_camera']);
+  assert(settings.responses.instructions.includes('inspect_learner_camera'));
+  const sent:Record<string,unknown>[]=[];
+  let resolve!: (result:{status:'observed';description:string})=>void;
+  let count=0;
+  const bridge=new LiveHighlightResponses({
+    current:()=>null,camera:{current:()=>snapshot,request:()=>{count++;return new Promise(r=>{resolve=r;});}},
+    execute:async()=>assert.fail('Camera call started a mark'),send:event=>{sent.push(event);return true;},eventId:()=>'fixture',
+  });
+  try{
+    bridge.handle(delegation());bridge.handle(created());
+    bridge.handle(call('stale','inspect_learner_camera','{}','resp_other'));
+    assert.equal(count,0);
+    bridge.handle(call('good','inspect_learner_camera','{}'));bridge.handle(call('good','inspect_learner_camera','{}'));bridge.handle(completed());
+    assert.equal(count,1);assert.equal(sent.length,0);
+    resolve({status:'observed',description:'Visible blue cap.'});await flush();
+    assert.equal(sent.length,1);
+    assert.match(JSON.stringify(sent[0]),/function_call_output.*good.*Visible blue cap/);
+  }finally{bridge.close();}
+});
+
+test('an active camera delegation does not extend the lifetime of a pending textbook highlight', async () => {
+  let highlightScope: ClassroomSnapshot | null = snapshot;
+  let recheck!: () => boolean;
+  let finish!: (allowed: boolean) => void;
+  const bridge = new LiveHighlightResponses({
+    current: () => highlightScope, camera: {current: () => snapshot, request: () => null},
+    execute: (_scope, _callId, _objectId, allowed) => {
+      recheck = allowed;
+      return new Promise(resolve => { finish = resolve; });
+    },
+    send: () => true, eventId: () => 'fixture',
+  });
+  try {
+    bridge.handle(delegation()); bridge.handle(created()); bridge.handle(call());
+    highlightScope = null;
+    assert.equal(recheck(), false);
+  } finally { finish(false); bridge.close(); await flush(); }
 });

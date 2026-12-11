@@ -3,15 +3,36 @@ import {isReadingStep} from '../classroom-reading';
 
 export const normalizeClassroomSpeech=(text:string)=>text.toLowerCase().replace(/[^a-z\u4e00-\u9fff ]/g,' ').replace(/\s+/g,' ').trim();
 
+function learnerCameraWords(text:string){
+ // A quoted practice sentence alone is not permission to use the camera.
+ const input=normalizeClassroomSpeech(text.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|(?<![\p{L}\p{N}])'[^'\r\n]*'(?![\p{L}\p{N}])/gu,' '));
+ return {english:input.replace(/^(?:hey )?(?:teeko|teacher) /,'').replace(/^please | please$/g,''),
+  chinese:input.replace(/ /g,'').replace(/^(?:嗯|诶|哎)?(?:teeko老师|老师|teeko)?/,'')};
+}
+
+function asksAboutOwnAppearance({english,chinese}:ReturnType<typeof learnerCameraWords>){
+ const en=english.replace(/(?: (?:right now|now|today|on (?:the )?camera)){1,2}$/,'');
+ if(/^(?:how (?:do )?i look|what (?:do )?i look like|what does my face look like)$/.test(en))return true;
+ if(/^(?:(?:can|could|would) you (?:please )?)?(?:look at me and )?(?:tell me|describe|see) (?:what i look like|how i look|my appearance)$/.test(en))return true;
+ const zh=chinese.replace(/(?:好不好|可以吗|好吗|吗|么|吧|呀|啊|呢|呗){1,2}$/,'');
+ const subject=zh.replace(/^(?:请)?你?(?:现在)?(?:可以|可不可以|能不能|能否|能)?(?:帮我)?(?:来)?(?:看一看|看看|看一下|看下|看见|看到|看|说说|告诉我|描述一下|描述)/,'');
+ if(/^我(?:现在|今天)?(?:(?:是)?长(?:得)?(?:什么样子?|啥样子?|怎么样)|看起来(?:是)?(?:什么样子?|啥样子?|怎么样)|是(?:什么样子?|啥样子?))(?:的)?$/.test(subject))return true;
+ return subject!==zh&&/^我(?:现在|今天)?的(?:样子|样貌|长相|外貌|外表)$/.test(subject);
+}
+
+export function requestedLearnerAppearance(text:string):boolean{
+ return asksAboutOwnAppearance(learnerCameraWords(text));
+}
+
 /** Require a direct request about the learner camera, not a lesson illustration. */
 export function requestedLearnerCamera(text:string):boolean{
- const input=normalizeClassroomSpeech(text);
- const english=input.replace(/^(?:hey )?(?:teeko|teacher) /,'').replace(/^please | please$/g,'');
+ const words=learnerCameraWords(text);
+ if(asksAboutOwnAppearance(words))return true;
+ const {english,chinese}=words;
  const look=english.match(/^(?:(?:can|could|would) you )?(?:look at|take a look at) (?:this(?: thing)?|what i(?: am| m) (?:holding|showing))(?=$| )/);
  if(look&&/^(?:now|in my hand|on camera|what (?:is it|is this|do you see|colou?r is it)|can you see it)?$/.test(english.slice(look[0].length).trim()))return true;
  if(/^(?:can|could|do) you see (?:me|my face|my camera|(?:what|the thing) i am (?:holding|showing))(?: now| on (?:my|the) camera| in (?:my|the) video)?$/.test(english))return true;
  if(/^(?:what (?:can|do) you see (?:in|on|through|from) (?:my|the) (?:camera|video)(?: now)?|what (?:am i|i m|i am) (?:holding|showing)(?: (?:up|now|on camera|in my hand))?|look (?:in|at) my camera)$/.test(english))return true;
- const chinese=input.replace(/ /g,'').replace(/^(?:嗯|诶|哎)?(?:teeko老师|老师|teeko)?/,'');
  // ASR may remove punctuation between an invitation and the child's follow-up.
  // Match the addressee and a physical referent; quoted speech and textbook objects stay ordinary turns.
  const lookAt=chinese.match(/^(?:请)?你?(?:可以|能不能|能)?(?:看一下|看看|看下|看)(?:这个|我(?:手里|手上)(?:拿着|拿的|的)?(?:这个|东西))/);

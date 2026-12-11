@@ -19,6 +19,13 @@ export const LIVE_ROBOT_HIGHLIGHT_TOOL = {
   },
 } as const;
 
+export const CAMERA_TOOL_NAME = 'inspect_learner_camera';
+export const LIVE_CAMERA_TOOL = {
+  type: 'function', name: CAMERA_TOOL_NAME, strict: true,
+  description: 'Ask the classroom to check the current camera once, only when the learner explicitly asks to show something or asks what they look like.',
+  parameters: {type:'object',properties:{},required:[],additionalProperties:false},
+} as const;
+
 export function supportsRobotHighlightCourse(course: PublishedCourse): boolean {
   return course.id === 'topic-robot' && ['1', '2', '3'].includes(course.version);
 }
@@ -35,24 +42,25 @@ export function liveHighlightTarget(snapshot: ClassroomSnapshot): typeof WINGS |
   return canHighlightRobotWings(snapshot.course, snapshot.stepIndex) ? WINGS : null;
 }
 
-export function buildLiveHighlightResponsesInstructions(snapshot: Pick<ClassroomSnapshot, 'course' | 'stepIndex' | 'teacherObjectIds'>): string {
+export function buildLiveHighlightResponsesInstructions(snapshot: Pick<ClassroomSnapshot, 'course' | 'stepIndex' | 'teacherObjectIds'>, camera = false): string {
+  const cameraPolicy = camera ? ' If the learner explicitly asks to look at them, their appearance, or something they are showing, call inspect_learner_camera once. This takes precedence over the opening demonstration. The live teacher handles the spoken acknowledgement and the answer with the verified observation. Do not write a second answer or claim that you can or cannot see the learner.' : '';
   if (!canHighlightRobotWings(snapshot.course, snapshot.stepIndex)) {
-    return 'Help the live teacher answer the current learner briefly. The wings demonstration is unavailable in this activity. Do not call the highlight function or claim an object is marked.';
+    return 'Help the live teacher answer the current learner briefly. The wings demonstration is unavailable in this activity. Do not call the highlight function or claim an object is marked.' + cameraPolicy;
   }
   const explanation = 'The long parts on both sides are its wings. Wings help the robot move through the air.';
   const action = snapshot.teacherObjectIds.includes(WINGS)
     ? 'The wings are already marked in this activity. Keep that mark and do not call the function again.'
     : 'For the planned opening demonstration, your first output must be one call to highlight_objects with objectId wings, even if the learner is silent. Do not write a preamble or describe the planned action. Wait for the application result and never call the function a second time in this demonstration.';
-  return `You support the live English teacher in the current robot activity. ${action} Then give a short explanation the voice teacher can say in simple English: ${explanation} Offer at most one simple optional question. Refer to a visible mark only after a confirmed result. If the mark is unavailable, explain the wings without claiming a mark. Never expose tools or internal steps to the learner. For unrelated speech, help the teacher answer naturally without calling the function.`;
+  return `You support the live English teacher in the current robot activity. ${action} Then give a short explanation the voice teacher can say in simple English: ${explanation} Offer at most one simple optional question. Refer to a visible mark only after a confirmed result. If the mark is unavailable, explain the wings without claiming a mark. Never expose tools or internal steps to the learner. For unrelated speech, help the teacher answer naturally without calling the function.${cameraPolicy}`;
 }
 
-export function liveHighlightDelegation(model: string, snapshot: ClassroomSnapshot) {
+export function liveHighlightDelegation(model: string, snapshot: ClassroomSnapshot, camera = false) {
   return {
     type: 'responses',
     responses: {
       model,
-      tools: [LIVE_ROBOT_HIGHLIGHT_TOOL],
-      instructions: buildLiveHighlightResponsesInstructions(snapshot),
+      tools: camera ? [LIVE_ROBOT_HIGHLIGHT_TOOL,LIVE_CAMERA_TOOL] : [LIVE_ROBOT_HIGHLIGHT_TOOL],
+      instructions: buildLiveHighlightResponsesInstructions(snapshot,camera),
       tool_choice: 'auto',
       parallel_tool_calls: false,
     },
@@ -61,8 +69,10 @@ export function liveHighlightDelegation(model: string, snapshot: ClassroomSnapsh
 
 type Event = Record<string, unknown>;
 type ExecutionGuard = () => boolean;
+export type CameraToolResult = {status:'observed';description:string} | {status:'unavailable'|'cancelled'};
 type Options = {
   current: () => ClassroomSnapshot | null;
+  camera?: {current: () => ClassroomSnapshot | null; request: () => Promise<CameraToolResult> | null};
   execute: (scope: ClassroomSnapshot, callId: string, objectId: typeof WINGS, isCurrent: ExecutionGuard) => Promise<boolean>;
   send: (event: Event) => boolean;
   eventId: () => string;
@@ -76,6 +86,7 @@ type Delegation = {
   opened: boolean;
   terminal: boolean;
   continued: boolean;
+  cameraHandled?:boolean;
   attempted: boolean;
   pending: number;
   calls: Set<string>;
@@ -116,8 +127,8 @@ export class LiveHighlightResponses {
 
   private stillCurrent(active: Delegation): boolean {
     if (this.active !== active || performance.now() > active.deadline) return false;
-    const current = this.options.current();
-    if (!current || !liveHighlightTarget(current)) return false;
+    const current = this.options.camera?.current() ?? this.options.current();
+    if (!current || (!this.options.camera && !liveHighlightTarget(current))) return false;
     const original = active.snapshot;
     return current.id === original.id && current.connectionEpoch === original.connectionEpoch &&
       current.course.version === original.course.version && current.stepIndex === original.stepIndex;
@@ -129,8 +140,8 @@ export class LiveHighlightResponses {
     this.seen.add(id);
     this.invalidate();
 
-    const snapshot = this.options.current();
-    if (!snapshot || !liveHighlightTarget(snapshot)) return;
+    const snapshot = this.options.camera?.current() ?? this.options.current();
+    if (!snapshot || (!this.options.camera && !liveHighlightTarget(snapshot))) return;
     const responseId = delegation.response_id ?? event.response_id;
     if (responseId !== undefined && !protocolId(responseId)) return;
     const deadline = performance.now() + RESPONSE_DEADLINE_MS;
@@ -150,7 +161,7 @@ export class LiveHighlightResponses {
 
   private continue(active: Delegation) {
     if (!this.stillCurrent(active) || !active.terminal || active.pending || active.continued) return;
-    if (!active.calls.size) {
+    if (active.cameraHandled || !active.calls.size) {
       this.invalidate();
       return;
     }
@@ -168,16 +179,30 @@ export class LiveHighlightResponses {
     active.calls.add(callId);
     active.pending++;
 
+    let camera:CameraToolResult|null=null;
     let confirmed = false;
-    if (!active.attempted && item.name === HIGHLIGHT_TOOL_NAME && wantsWings(item.arguments)) {
+    if (!active.attempted && this.options.camera && item.name === CAMERA_TOOL_NAME && typeof item.arguments === 'string' && /^\s*\{\s*\}\s*$/.test(item.arguments)) {
+      active.attempted = true;
+      const pending = this.options.camera.request();
+      if(pending){
+        // The voice teacher delivers this one result. A second Responses continuation would speak twice.
+        active.cameraHandled=true;
+        clearTimeout(active.timer);
+        active.deadline=performance.now()+26_000;
+        active.timer=setTimeout(()=>this.invalidate(),26_000);active.timer.unref();
+        try{camera=await pending;}catch{camera={status:'unavailable'};}
+      }
+    }
+
+    if (!active.attempted && item.name === HIGHLIGHT_TOOL_NAME && this.options.current() && wantsWings(item.arguments)) {
       active.attempted = true;
       try {
-        confirmed = await this.options.execute(active.snapshot, callId, WINGS, () => this.stillCurrent(active));
+        confirmed = await this.options.execute(active.snapshot, callId, WINGS, () => !!this.options.current() && this.stillCurrent(active));
       } catch { /* A classroom failure returns a bounded unavailable result. */ }
     }
     active.pending--;
     if (!this.stillCurrent(active)) return;
-    const output = confirmed ? {status: 'confirmed', highlighted: [WINGS]} : {status: 'unavailable'};
+    const output = camera ?? (confirmed ? {status: 'confirmed', highlighted: [WINGS]} : {status: 'unavailable'});
     if (!this.send({type: 'response.item.create', item: {type: 'function_call_output', call_id: callId, output: JSON.stringify(output)}})) {
       this.invalidate();
       return;
