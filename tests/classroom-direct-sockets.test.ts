@@ -33,7 +33,7 @@ function pcm(value: number, ms: number) {
 }
 
 async function fixture(t: TestContext, options: {
-  cameraObservation?:string;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
+  cameraObservation?:string;visualNow?:()=>number;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
   provider?: 'openai' | 'qwen'; delayCreate?: boolean; delayAttach?: boolean; responseProgressMs?: number; delayHangup?: boolean;
 } = {}) {
   const id = randomUUID(), provider = options.provider ?? 'openai';
@@ -90,7 +90,7 @@ async function fixture(t: TestContext, options: {
     closed: async () => { released++; },
   };
   const owner = attachClassroomSockets(app, {
-    directOpenAI: true, origin, open: async () => lease,
+    directOpenAI: true, visualNow:options.visualNow, origin, open: async () => lease,
     config: () => ({ key: 'fixture-only', childDataReady: true,
       model: provider === 'qwen' ? 'qwen3.8-omni-flash-realtime' : 'gpt-live-1',
       voice: provider === 'qwen' ? 'Tina' : 'gleam', workspaceId: 'workspace', region: 'cn-beijing' }),
@@ -479,4 +479,40 @@ for(const outcome of ['rejected','interrupted'] as const)test('on-demand camera 
   assert(!f.received('vision.state').some(e=>e.status==='error'));
   assert(!JSON.stringify(f.providerEvents).includes('A private red sample.'));
   assert(!JSON.stringify(f.browserEvents).includes('private vendor detail'));
+});
+
+for(const scenario of ['slow','expired'] as const)test('scoped camera answer after '+scenario+' inference uses one appropriate reference and permits another request',async t=>{
+  let now=1000;const f=await fixture(t,{cameraObservation:'fixture-visible',...(scenario==='expired'?{visualNow:()=>now}:{}),
+    onObserve:async()=>{if(scenario==='slow')await delay(7100);}});
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  const speak=()=>{
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
+    f.fromProvider({type:'session.input_transcript.delta',delta:'你看这个！'});
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
+  };
+  const frame=async(index:number)=>{
+    await until(()=>f.received('vision.capture').length===index,'Expected one fresh capture request');
+    if(scenario==='slow')await delay(1050);
+    const image=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
+    f.send({type:'vision.frame',generation:1,sequence:index,requestId:f.received('vision.capture')[index-1].requestId,image});
+  };
+  const contexts=()=>f.providerEvents.filter(e=>e.type==='session.thinking.append'&&String(e.content).includes('authoritative camera state'));
+  const answers=()=>f.providerEvents.filter(e=>e.type==='session.commentary.append'&&String(e.content).includes("Answer the learner's camera question once"));
+  const ack=(event:Event)=>f.fromProvider({type:'session.thinking.appended',client_event_id:event.event_id});
+  speak();await frame(1);
+  if(scenario==='slow')await delay(7200);
+  await until(()=>contexts().length===1&&f.received('vision.state').some(e=>e.status==='sharing'),'Expected a verified image result within its inference budget');
+  if(scenario==='slow'){
+    await delay(1100);ack(contexts()[0]);ack(contexts()[0]);
+    await until(()=>answers().length===1,'A late ACK lost a still-valid requested image');
+    assert(String(answers()[0].content).includes('fixture-visible'));return;
+  }
+  now+=15000;ack(contexts()[0]);
+  await until(()=>contexts().length===2,'Expired reference was not replaced with an honest fallback');
+  ack(contexts()[0]);ack(contexts()[1]);ack(contexts()[1]);await f.barrier();
+  assert.equal(answers().length,1);assert(!String(answers()[0].content).includes('fixture-visible'));
+  speak();await frame(2);
+  await until(()=>contexts().length===3,'Next learner request could not obtain a new image');ack(contexts()[2]);
+  await until(()=>answers().length===2,'Next fresh request was not answered');
+  assert.equal(f.observationCalls,2);assert(String(answers()[1].content).includes('fixture-visible'));
 });

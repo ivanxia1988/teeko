@@ -28,11 +28,13 @@ type Dependencies={
  canSendQwen:()=>boolean;sendQwen:(image:string)=>boolean;
  status:(state:ClassroomVisionState)=>void;sharingChanged:(sharing:boolean)=>void;
  observed:(observation:ClassroomVisionObservation,first:boolean,receipt:ClassroomVisionReceipt)=>void;
- discarded?:()=>void;invalidated?:()=>void;observe?:ClassroomVisionObserver;
+ onDemandCamera?:boolean;discarded?:()=>void;invalidated?:()=>void;observe?:ClassroomVisionObserver;
 };
 const integer=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>0&&Number(value)<=2_000_000_000;
 const keys=(value:Record<string,unknown>,allowed:string[])=>Object.keys(value).length===allowed.length&&Object.keys(value).every(key=>allowed.includes(key));
 const OBSERVATION_TTL=8000;
+// A requested image waits for both model inference and a separate acknowledgement by the live teacher.
+export const REQUESTED_CAMERA_TIMING={captureMs:3500,observeMs:10500,evidenceMs:14000} as const;
 const recoverableFrameErrors:ReadonlySet<ClassroomVisionErrorCode>=new Set([
  'vision_timeout','vision_transport','vision_rate_limited','vision_provider_unavailable',
 ]);
@@ -70,9 +72,9 @@ export class ClassroomVisionSession{
   if(raw.sequence<=this.sequence)return;
   this.sequence=raw.sequence;
   if(this.frameRetry)clearTimeout(this.frameRetry);this.frameRetry=null;
-  const receivedAt=this.now();
+  const receivedAt=this.now(),ttl=this.deps.onDemandCamera?REQUESTED_CAMERA_TIMING.evidenceMs:OBSERVATION_TTL;
   const generation=this.generation,revision=this.revision,context=this.deps.context();
-  const current=()=>this.active&&!this.closed&&revision===this.revision&&generation===this.generation&&raw.sequence===this.sequence&&context.key===this.deps.context().key&&this.now()-receivedAt<OBSERVATION_TTL;
+  const current=()=>this.active&&!this.closed&&revision===this.revision&&generation===this.generation&&raw.sequence===this.sequence&&context.key===this.deps.context().key&&this.now()-receivedAt<ttl;
   // Keep only the newest bounded textbook frame while respecting pacing across generations.
   const retry=(delay:number)=>{if(this.deps.source==='board'){this.frameRetry=setTimeout(()=>{this.frameRetry=null;void processFrame();},delay);this.frameRetry.unref?.();}};
   const processFrame=async()=>{
@@ -93,19 +95,19 @@ export class ClassroomVisionSession{
   this.lastSentAt=sentAt;this.nextObservationAt=sentAt+CLASSROOM_VISION_OPENAI_INTERVAL_MS;
   const controller=new AbortController();this.request=controller;
   void this.deps.observe!({image,contextKey:context.key,objective:context.objective,...(this.deps.source?{source:this.deps.source}:{})},controller.signal).then(async observation=>{
-   if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=OBSERVATION_TTL)return;
+   if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=ttl)return;
    let authorized=false;
    try{authorized=await this.deps.authorize();}catch{
-    if(!controller.signal.aborted&&!this.closed&&this.active&&generation===this.generation&&context.key===this.deps.context().key&&this.now()-receivedAt<OBSERVATION_TTL)this.failure('vision_authorization');
+    if(!controller.signal.aborted&&!this.closed&&this.active&&generation===this.generation&&context.key===this.deps.context().key&&this.now()-receivedAt<ttl)this.failure('vision_authorization');
     return;
    }
-   if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=OBSERVATION_TTL)return;
+   if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=ttl)return;
    if(!authorized){this.off('off',undefined,'vision_authorization');return;}
    if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300)throw new ClassroomVisionError('vision_result_invalid');
    const first=this.firstObservation;this.firstObservation=false;this.waitingForFreshFrame=false;
-   this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs:receivedAt+OBSERVATION_TTL});this.publish('sharing');
+   this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs:receivedAt+ttl});this.publish('sharing');
    if(this.expiry)clearTimeout(this.expiry);
-   this.expiry=setTimeout(()=>{this.expiry=null;if(!this.closed&&this.active&&generation===this.generation){this.deps.invalidated?.();this.publish('starting');}},Math.max(0,OBSERVATION_TTL-(this.now()-receivedAt)));this.expiry.unref?.();
+   this.expiry=setTimeout(()=>{this.expiry=null;if(!this.closed&&this.active&&generation===this.generation){this.deps.invalidated?.();this.publish('starting');}},Math.max(0,ttl-(this.now()-receivedAt)));this.expiry.unref?.();
   }).catch(error=>{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key)return;
    const code=classroomVisionErrorCode(error);

@@ -17,6 +17,17 @@ test('only explicit questions about the learner camera are recognized',()=>{
   assert.equal(requestedLearnerCamera(text),false,text);
  }
 });
+test('a deictic invitation may be followed by a camera question without creating an open-ended upload trigger',()=>{
+ for(const text of [
+  '老师，你看这个！请告诉我摄像头画面里有什么。','你看一下这个，说说我的镜头里面能看到什么呀？',
+  '你看看这个。现在画面中你看见了什么？','老师你看这个视频画面里有什么东西呢？',
+ ])assert.equal(requestedLearnerCamera(text),true,text);
+ for(const text of [
+  '你看这个课本画面里有什么？','不要看这个，告诉我镜头里面有什么。',
+  '她说你看这个，请告诉我摄像头画面里有什么。','你看这个，别告诉我摄像头里面有什么。',
+  '老师，你看这个！请告诉我课本的画面里有什么。','这页画面里有什么？',
+ ])assert.equal(requestedLearnerCamera(text),false,text);
+});
 test('topic questions and short invitations survive a later acknowledgment',()=>{
  for(const text of [
   'Nice example. What did the drone do? Thanks for sharing!',

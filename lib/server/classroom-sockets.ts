@@ -41,7 +41,7 @@ import { contextChunks, spokenUpdate } from '../live-agent';
 import { readRuntimeEnv } from './runtime-env';
 import { subscribeClassroomRefresh } from './classroom-events';
 import { PcmOutputPacer, pcmHasLabSpeech, type PcmOutputClock } from './classroom-audio';
-import {ClassroomVisionSession,type ClassroomVisionReceipt} from './classroom-vision-session';
+import {ClassroomVisionSession,REQUESTED_CAMERA_TIMING,type ClassroomVisionReceipt} from './classroom-vision-session';
 import {CLASSROOM_VISION_MAX_BASE64,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
 import {captureClassroomToolState} from '../classroom-tool-state';
 import {captureClassroomAnnotation,captureClassroomTranscript,captureClassroomVisualState} from '../classroom-event-input';
@@ -2278,16 +2278,23 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     }
     function shotIsCurrent(current:CameraShot){
       return !stopped&&latestSnapshot.status==='active'&&vision.sharing&&vision.activeGeneration===current.generation&&
-        visualContextKey()===current.scope&&learnerActivity===current.activity&&latestLearnerInput?.itemId===current.itemId&&Date.now()<current.expires;
+        visualContextKey()===current.scope&&learnerActivity===current.activity&&latestLearnerInput?.itemId===current.itemId;
     }
     function settleCameraShot(observation?:ClassroomVisionObservation,expiresAtMs?:number){
       const current=shot;if(!current)return;
       const valid=shotIsCurrent(current);clearCameraShot();
       if(!valid||!latestLearnerInput)return;
-      topicCamera=observation&&expiresAtMs?{scope:current.scope,observation,expiresAtMs}:null;
+      topicCamera=observation&&expiresAtMs&&Date.now()<current.expires?{scope:current.scope,observation,expiresAtMs}:null;
       latestLearnerInput.cameraQuestion=true;
       replyToTopicCameraQuestion(current.span,undefined,true);
       topicCamera=null;
+    }
+    function armCameraDeadline(current:CameraShot,ms:number){
+      clearTimeout(current.deadline);current.expires=Date.now()+ms;
+      current.deadline=setTimeout(()=>{
+        if(shot!==current)return;
+        settleCameraShot();vision.contextChanged();
+      },ms);
     }
     function replyToTopicCameraQuestion(span?:DiagnosticSpan,typedText?:string,settled=false):boolean{
       const request=latestLearnerInput;
@@ -2298,11 +2305,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         if(vision.sharing&&!typedText){
           vision.contextChanged();
           const wait=Math.ceil(vision.captureDelay);
-          const current:CameraShot={id:randomUUID(),generation:vision.activeGeneration,scope:visualContextKey(),activity:learnerActivity,itemId:request.itemId,span,received:false,expires:Date.now()+wait+8000};
-          shot=current;
-          const capture=()=>{if(shot===current&&shotIsCurrent(current))toClient({type:'vision.capture',generation:current.generation,requestId:current.id});};
+          const current:CameraShot={id:randomUUID(),generation:vision.activeGeneration,scope:visualContextKey(),activity:learnerActivity,itemId:request.itemId,span,received:false,expires:0};
+          shot=current;armCameraDeadline(current,wait+REQUESTED_CAMERA_TIMING.captureMs);
+          const capture=()=>{if(shot===current&&shotIsCurrent(current)&&Date.now()<current.expires)toClient({type:'vision.capture',generation:current.generation,requestId:current.id});};
           if(wait>0)current.delay=setTimeout(capture,wait);else capture();
-          current.deadline=setTimeout(()=>{if(shot!==current)return;settleCameraShot();vision.contextChanged();},wait+7500);
           return true;
         }
       }
@@ -2328,6 +2334,9 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       clearCameraShot();visualQueue.cancel('camera');
       if(topicCameraPolicy){
         topicCamera=null;
+        if(cameraOnDemand&&topicCameraReply?.hasObservation&&!topicCameraReply.sent&&vision.sharing&&(options.visualNow?.()??Date.now())>=topicCameraReply.expiresAtMs){
+          deliverTopicCameraReply();clearTopicCameraVoiceReference();return;
+        }
         if(topicCameraReply?.hasObservation){topicCameraReply=null;topicCameraOutputRevoked=true;gateGptOutput();bindGptOutputAck(append('thinking',JSON.stringify({contextKey:currentKey(),cameraSharing:vision.sharing,cameraObservation:null,note:'The camera reference and any unplayed reply based on it are revoked. Stop that description. Wait for the learner; do not repeat earlier visible objects.'})));}
         clearTopicCameraVoiceReference();
       }
@@ -2340,7 +2349,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       sendQwen:image=>{const sent=sendQwenRaw(JSON.stringify({type:'input_image_buffer.append',image}));if(sent)imageSent=true;return sent;},
       status:state=>{visualJournal('camera',state);toClient({type:'vision.state',...state});},
       sharingChanged:()=>{if(stopped||topicCameraPolicy)return;if(protocol)enqueueQwen({type:'context',instructions:cameraInstructions(latestInstructions)});else append('thinking',JSON.stringify({contextKey:currentKey(),cameraSharing:vision?.sharing,note:vision?.sharing?'Wait for a current visual observation before describing what you see.':'Camera sharing stopped. Do not claim a current camera view.'}));},
-      ...(cameraOnDemand?{discarded:()=>settleCameraShot()}:{}),
+      ...(cameraOnDemand?{onDemandCamera:true,discarded:()=>settleCameraShot()}:{}),
       invalidated:invalidateCameraObservation,
       observed:(observation,first,receipt)=>{
         if(cameraOnDemand){settleCameraShot(observation,receipt.expiresAtMs);return;}
@@ -2541,8 +2550,8 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       if(event&&typeof event.type==='string'&&event.type.startsWith('vision.')){
         if(!ready)return;
         if(cameraOnDemand&&event.type==='vision.frame'){
-          if(!shot||shot.received||!shotIsCurrent(shot)||event.requestId!==shot.id||event.generation!==shot.generation)return;
-          shot.received=true;
+          if(!shot||shot.received||!shotIsCurrent(shot)||Date.now()>=shot.expires||event.requestId!==shot.id||event.generation!==shot.generation)return;
+          shot.received=true;armCameraDeadline(shot,REQUESTED_CAMERA_TIMING.observeMs);
           const frame={...event};delete frame.requestId;void vision.handle(frame);
         }else void vision.handle(event);
         return;
