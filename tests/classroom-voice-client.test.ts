@@ -8,7 +8,7 @@ import {captureClassroomToolState} from '../lib/classroom-tool-state';
 import type {ClassroomPointObservation} from '../lib/classroom-point-diagnostics-client';
 import type {AudioContinuityStats} from '../lib/classroom-audio-diagnostics';
 
-function harness(classroomId='classroom-1', prepare?:(stream:MediaStream)=>ClassroomVoiceStart, provider:'qwen'|'openai'='qwen') {
+function harness(classroomId='classroom-1', prepare?:(stream:MediaStream)=>ClassroomVoiceStart, provider:'qwen'|'openai'='qwen',requireOnDemandCamera=false) {
   const pointObservations:ClassroomPointObservation[]=[];
   let now=0;const latencyTags:(string|undefined)[]=[];const playedTags:(string|undefined)[]=[];const chalk:(import('../lib/domain/classroom-chalk').ClassroomChalkWriting|null)[]=[];const connections:import('../lib/classroom-connection').ClassroomConnectionUpdate[]=[];
   const sent: Record<string, unknown>[] = [], states: string[] = [], snapshots: ClassroomSnapshot[] = [], errors: string[] = [], failures: unknown[] = [], queues: number[] = [], order: string[] = [], vision:import('../lib/classroom-vision').ClassroomVisionState[]=[];
@@ -33,7 +33,7 @@ function harness(classroomId='classroom-1', prepare?:(stream:MediaStream)=>Class
     startupMs: 200, closeMs: 10, now:()=>now,chalkNow:()=>1000000+now,pointDiagnostics:event=>{pointObservations.push(structuredClone(event));},
     frames:()=>({start:(_stream,onFrame)=>{framesStarted++;frameCallback=onFrame;},stop:()=>{framesStopped++;}}),
   };
-  const client = new ClassroomVoiceClient({ classroomId, provider, onState: state => states.push(state), onSnapshot: snapshot => snapshots.push(snapshot), onLevel() {}, onError: error => errors.push(error), onFailure: failure => failures.push(failure), onPlaybackQueue: ms => queues.push(ms),onVisionState:value=>vision.push(value),onConnectionQuality:value=>connections.push(value),onChalk:value=>chalk.push(value) }, dependencies,prepare?.(stream));
+  const client = new ClassroomVoiceClient({ classroomId, provider, requireOnDemandCamera, onState: state => states.push(state), onSnapshot: snapshot => snapshots.push(snapshot), onLevel() {}, onError: error => errors.push(error), onFailure: failure => failures.push(failure), onPlaybackQueue: ms => queues.push(ms),onVisionState:value=>vision.push(value),onConnectionQuality:value=>connections.push(value),onChalk:value=>chalk.push(value) }, dependencies,prepare?.(stream));
   return { get audioContext(){return audioContext;}, client, socket, pointObservations,playedTags,latencyTags,sent, states, snapshots, chalk, errors, failures, queues, order, track, dependencies,vision,connections,advance:(ms:number)=>{now+=ms;},frame:(image:string)=>frameCallback?.(image),queueAudioStats:(stats:AudioContinuityStats)=>{pendingAudioStats=stats;},get framesStarted(){return framesStarted;},get framesStopped(){return framesStopped;},setMicrophone: (media: () => Promise<MediaStream>) => { microphone = media; }, get options() { return audioOptions!; }, get tracksStopped() { return tracksStopped; }, get audioClosed() { return audioClosed; }, get captures() { return captures; }, get playback() { return playback; }, get interrupted() { return interrupted; }, stream };
 }
 test('every valid captured frame carries an independent sequence and capture gap, even below the speech threshold',async()=>{
@@ -86,6 +86,29 @@ test('an acknowledged GPT camera keeps sampling past startup while the observer 
   assert.equal(h.sent.filter(event=>event.type==='vision.frame').length,2);
   assert.equal(h.framesStopped,0);assert(!h.vision.some(state=>state.status==='error'));
  }finally{h.client.dispose();t.mock.timers.reset();}
+});
+test('on demand keeps the camera ready without capturing until one scoped request and cancels stale shots',async t=>{
+ const h=harness(undefined,undefined,'openai',true);t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ try{
+  const pending=h.client.start();await Promise.resolve();
+  h.socket.emit({type:'ready',inputSampleRate:24000,outputSampleRate:24000,cameraMode:'on_demand'});await pending;
+  h.client.startVision(h.stream);const generation=h.sent.find(event=>event.type==='vision.start')!.generation;
+  h.socket.emit({type:'vision.state',generation,status:'starting'});
+  t.mock.timers.tick(15000);assert.equal(h.framesStarted,0);assert.equal(h.vision.at(-1)?.status,'sharing');
+  const requestId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',request={type:'vision.capture',requestId,generation};
+  h.socket.emit(request);h.frame('/9j/4A==');h.frame('/9j/4A==');h.socket.emit(request);
+  assert.deepEqual(h.sent.filter(e=>e.type==='vision.frame'),[{type:'vision.frame',generation,sequence:1,requestId,image:'/9j/4A=='}]);
+  const fresh={...request,requestId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc'};h.socket.emit(fresh);
+  h.socket.emit({...fresh,type:'vision.capture.cancel'});h.frame('/9j/4A==');
+  h.client.stopVision();h.socket.emit(fresh);assert.equal(h.sent.filter(e=>e.type==='vision.frame').length,1);
+ }finally{h.client.dispose();t.mock.timers.reset();}
+});
+test('a topic requiring on-demand capture never falls back to uploading on a legacy handshake',async()=>{
+ const h=harness(undefined,undefined,'openai',true),pending=h.client.start();await tick();
+ h.socket.emit({type:'ready',inputSampleRate:24000,outputSampleRate:24000});await pending;
+ assert.equal(h.client.startVision(h.stream),false);assert.equal(h.framesStarted,0);assert.equal(h.vision.at(-1)?.status,'unavailable');
+ assert.equal(h.tracksStopped,0);assert.equal(h.client.sendText('still connected'),true);
+ assert(!h.sent.some(e=>e.type==='vision.start'||e.type==='vision.frame'));h.client.dispose();
 });
 test('missing visual acknowledgement times out without closing the voice connection',async t=>{
  const h=harness();t.mock.timers.enable({apis:['setTimeout','setInterval']});

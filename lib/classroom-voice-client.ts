@@ -38,6 +38,7 @@ type AudioOwner = Pick<PcmVoiceAudio, 'startCapture' | 'playChunk' | 'cancelPlay
 export type ClassroomVoiceClientOptions = {
   classroomId: string; provider: 'qwen' | 'openai' | 'grok';
   directOpenAI?: boolean;
+  requireOnDemandCamera?:boolean;
   onState(state: VoiceState): void;
   onSnapshot(snapshot: ClassroomSnapshot): void;
   onLevel(role: 'child' | 'teacher', level: number): void;
@@ -100,6 +101,11 @@ export class ClassroomVoiceClient {
   private visionActive=false;
   private visionSequence=0;
   private visionStartAcknowledged=false;
+  private cameraOnDemand=false;
+  private visionStream:MediaStream|null=null;
+  private captureRequest:string|null=null;
+  private captureDeadline:ReturnType<typeof setTimeout>|null=null;
+  private readonly recentCaptures=new Set<string>();
   private frames:ClassroomCameraFrameOwner|null=null;
   private visionStartup:ReturnType<typeof setTimeout>|null=null;
   private diagnosticSpan:string|null=null;
@@ -236,6 +242,7 @@ export class ClassroomVoiceClient {
       } else {
         if (event.transport === 'webrtc_direct' || event.inputSampleRate !== (this.options.provider === 'qwen' ? 16000 : 24000) || event.outputSampleRate !== 24000) { this.fail('语音采样配置不一致，请重新连接。', 'invalid_audio'); return; }
       }
+      this.cameraOnDemand=this.options.provider==='openai'&&event.cameraMode==='on_demand';
       this.ready = true;
       if (this.direct && this.stream) this.watchDirectInput(this.stream);
       try {
@@ -266,13 +273,22 @@ export class ClassroomVoiceClient {
       }
     } else if(event.type==='point.result'){
       this.receivePointResult(event);
+    } else if(event.type==='vision.capture'||event.type==='vision.capture.cancel'){
+      if(!this.cameraOnDemand||!this.ready||!this.visionActive||this.stopped||event.generation!==this.visionGeneration||typeof event.requestId!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(event.requestId))return;
+      if(event.type==='vision.capture.cancel'){if(this.captureRequest===event.requestId)this.clearCameraCapture();return;}
+      if(this.recentCaptures.has(event.requestId)||!this.visionStream)return;
+      if(this.recentCaptures.size>=32)this.recentCaptures.delete(this.recentCaptures.values().next().value!);
+      this.recentCaptures.add(event.requestId);
+      this.clearCameraCapture();this.captureRequest=event.requestId;
+      this.captureDeadline=setTimeout(()=>this.clearCameraCapture(),2500);
+      this.sampleCamera(this.visionStream,event.requestId);
     } else if(event.type==='vision.state'){
       if(!this.visionActive||event.generation!==this.visionGeneration||!['off','starting','sharing','error','unavailable'].includes(String(event.status)))return;
       const status=event.status as ClassroomVisionState['status'];
       if(status==='starting')this.visionStartAcknowledged=true;
-      if(status!=='starting'&&this.visionStartup){clearTimeout(this.visionStartup);this.visionStartup=null;}
-      if(status==='off'||status==='error'||status==='unavailable'){this.frames?.stop();this.frames=null;this.visionActive=false;}
-      this.publishVision(status,isClassroomVisionErrorCode(event.errorCode)?event.errorCode:undefined);
+      if((status!=='starting'||this.cameraOnDemand)&&this.visionStartup){clearTimeout(this.visionStartup);this.visionStartup=null;}
+      if(status==='off'||status==='error'||status==='unavailable'){this.clearCameraCapture();this.visionStream=null;this.visionActive=false;}
+      this.publishVision(status==='starting'&&this.cameraOnDemand?'sharing':status,isClassroomVisionErrorCode(event.errorCode)?event.errorCode:undefined);
     } else if(event.type==='diagnostic.latency'){
       if(this.ready&&!this.recoveryChecking)this.latency.receive(event);
     } else if(event.type==='diagnostic.response'){
@@ -633,10 +649,12 @@ export class ClassroomVoiceClient {
     this.options.onConnectionQuality?.({link:'device',quality});this.options.onConnectionQuality?.({link:'teacher',quality});
   }
   private publishVision(status:ClassroomVisionState['status'],errorCode?:ClassroomVisionErrorCode){
-    this.options.onVisionState?.({status,generation:this.visionGeneration,...(errorCode?{errorCode}:{}),message:cameraVisionStatusText(status,errorCode)});
+    this.options.onVisionState?.({status,generation:this.visionGeneration,...(errorCode?{errorCode}:{}),message:this.cameraOnDemand&&status==='sharing'?'只在你请老师看时分享一张画面。':cameraVisionStatusText(status,errorCode)});
   }
   startVision(stream:MediaStream):boolean{
-    if(this.options.provider==='grok'){this.visionGeneration++;this.publishVision('unavailable');return false;}
+    if(this.options.provider==='grok'||(this.options.provider==='openai'&&this.options.requireOnDemandCamera&&!this.cameraOnDemand)){
+      this.visionGeneration++;this.publishVision('unavailable');return false;
+    }
     if(!this.ready||this.stopped)return false;
     this.stopVision();this.visionGeneration++;this.visionSequence=0;this.visionStartAcknowledged=false;this.visionActive=true;
     if(!this.send({type:'vision.start',generation:this.visionGeneration})){this.visionActive=false;this.publishVision('error');return false;}
@@ -647,21 +665,32 @@ export class ClassroomVoiceClient {
      // The observer can discard every description even while the camera is streaming.
      if(this.options.provider!=='openai'||!this.visionStartAcknowledged||!this.visionSequence)failed();
     },10000);
-    try{
-     const frames=this.dependencies.frames?.()??new ClassroomCameraFrames();this.frames=frames;
-     frames.start(stream,image=>{
-      if(!this.visionActive||this.stopped||generation!==this.visionGeneration)return;
-      if(image.length>CLASSROOM_VISION_MAX_BASE64){failed();return;}
-      // Never let images consume the audio/control queue's 64KB budget.
-      if(!this.socket||this.socket.readyState!==1||this.socket.bufferedAmount>8192||image.length>CLASSROOM_CAMERA_FRAME_BASE64)return;
-      try{this.socket.send(JSON.stringify({type:'vision.frame',generation,sequence:++this.visionSequence,image}));}catch{failed();}
-     },failed);
-    }catch{failed();return false;}
+    if(this.cameraOnDemand)this.visionStream=stream;
+    else this.sampleCamera(stream);
     return this.visionActive;
+  }
+  private clearCameraCapture(){
+    if(this.captureDeadline)clearTimeout(this.captureDeadline);
+    this.captureDeadline=null;this.captureRequest=null;this.frames?.stop();this.frames=null;
+  }
+  private sampleCamera(stream:MediaStream,requestId?:string){
+    const generation=this.visionGeneration;
+    const current=()=>this.visionActive&&!this.stopped&&generation===this.visionGeneration&&(!requestId||this.captureRequest===requestId);
+    const failed=()=>{if(!current())return;if(requestId)this.clearCameraCapture();else{this.stopVision();this.publishVision('error');}};
+    try{
+      const frames=this.dependencies.frames?.()??new ClassroomCameraFrames();this.frames=frames;
+      frames.start(stream,image=>{
+        if(!current())return;
+        if(image.length>CLASSROOM_VISION_MAX_BASE64){failed();return;}
+        if(requestId)this.clearCameraCapture();
+        if(!this.socket||this.socket.readyState!==1||this.socket.bufferedAmount>8192||image.length>CLASSROOM_CAMERA_FRAME_BASE64)return;
+        try{this.socket.send(JSON.stringify({type:'vision.frame',generation,sequence:++this.visionSequence,image,...(requestId?{requestId}:{})}));}catch{failed();}
+      },failed,!!requestId);
+    }catch{failed();}
   }
   stopVision():void{
     if(this.visionStartup)clearTimeout(this.visionStartup);this.visionStartup=null;
-    const active=this.visionActive;this.visionActive=false;this.frames?.stop();this.frames=null;
+    const active=this.visionActive;this.visionActive=false;this.clearCameraCapture();this.visionStream=null;this.recentCaptures.clear();
     if(active)this.send({type:'vision.stop',generation:this.visionGeneration});
     this.publishVision('off');
   }

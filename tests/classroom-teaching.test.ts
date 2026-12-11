@@ -10,10 +10,10 @@ import * as teaching from '../lib/server/classroom-teaching';
 const words=['apple','banana','strawberry'];
 const naming=PICNIC_COURSE_V1.steps[1];
 test('only explicit questions about the learner camera are recognized',()=>{
- for(const text of ['What can you see on my camera?','Can you see me now?','Teeko, what am I holding?','老师你现在能看到我吗？','镜头里能看到什么？','我手里拿着什么？']){
+ for(const text of ['What can you see on my camera?','Can you see me now?','Teeko, what am I holding?','老师你现在能看到我吗？','镜头里能看到什么？','我手里拿着什么？','老师，你看这个！','老师你看一下这个','你看这个是什么？','你看这个呀，是什么颜色呢？','你看这个，请看看我手里拿的东西。','Teeko, look at this!','Could you look at this please?']){
   assert.equal(requestedLearnerCamera(text),true,text);
  }
- for(const text of ['Have you ever seen a shooting star?','What do you see in the picture?','No, I do not want you to see me.','你看得到课本吗？','请别看我','Can you see the orange square on the page?']){
+ for(const text of ['Have you ever seen a shooting star?','What do you see in the picture?','No, I do not want you to see me.','你看得到课本吗？','请别看我','Can you see the orange square on the page?','你看这个课本上的图','不要看这个','She said look at this.','他说你看这个','看看这页课本','你看这个，别看了','Look at this picture on page two']){
   assert.equal(requestedLearnerCamera(text),false,text);
  }
 });

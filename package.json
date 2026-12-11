@@ -16,7 +16,7 @@
     "db:generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts tests/*.test.tsx",
-    "postinstall": "node scripts/prepare-pdf.mjs",
+    "postinstall": "node scripts/prepare-pdf.mjs && node scripts/prepare-face-runtime.mjs",
     "db:migrate:accounts": "node scripts/migrate-accounts.mjs",
     "invitations": "node --import tsx scripts/manage-invitations.ts",
     "courses:check": "node --import tsx scripts/check-course-draft.ts",
@@ -25,6 +25,7 @@
   "dependencies": {
     "@base-ui/react": "^1.7.0",
     "@hookform/resolvers": "^5.7.1",
+    "@mediapipe/tasks-vision": "0.10.32",
     "@shadcn/react": "^0.3.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

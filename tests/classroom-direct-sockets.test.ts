@@ -33,7 +33,7 @@ function pcm(value: number, ms: number) {
 }
 
 async function fixture(t: TestContext, options: {
-  cameraObservation?:string; language?:'english'|'bilingual';
+  cameraObservation?:string;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
   provider?: 'openai' | 'qwen'; delayCreate?: boolean; delayAttach?: boolean; responseProgressMs?: number; delayHangup?: boolean;
 } = {}) {
   const id = randomUUID(), provider = options.provider ?? 'openai';
@@ -43,6 +43,7 @@ async function fixture(t: TestContext, options: {
   if(options.language)snapshot.preferences.language=options.language;
   const instructions = 'Private classroom policy fixture.';
   const app = createServer(), providerHttp = createServer();
+  let observationCalls=0;
   const providerEvents: Event[] = [], browserEvents: Event[] = [], journal: unknown[] = [];
   const transcripts: Parameters<VoiceLease['transcript']>[0][] = [], started: string[] = [];
   const httpCalls: string[] = [];
@@ -76,7 +77,7 @@ async function fixture(t: TestContext, options: {
   const connect = () => new WebSocket('ws://127.0.0.1:' + address.port);
   const lease: VoiceLease = {
     id, epoch: 1, provider, instructions, initialCue: 'Greet the learner.', remainingMs: 600_000, snapshot,
-    ...(options.cameraObservation ? {observe:async()=>({visible:true,description:options.cameraObservation!})} : {}),
+    ...(options.cameraObservation ? {observe:async(_input,signal)=>{observationCalls++;await options.onObserve?.(signal);return {visible:true,description:options.cameraObservation!};}} : {}),
     heartbeat: async () => revoked ? null : { snapshot, instructions },
     started: async value => { started.push(value); },
     transcript: async value => { transcripts.push(value); },
@@ -142,7 +143,7 @@ async function fixture(t: TestContext, options: {
     await until(() => received('ready').length > 0, 'Direct classroom did not become ready');
   };
   return {
-    id, send, fromProvider, received, offer, connected, httpCalls, providerEvents, browserEvents,
+    id, send, fromProvider, received, offer, connected, httpCalls, providerEvents, browserEvents,get observationCalls(){return observationCalls;},
     transcripts, journal, started, instructions, allowCreate, allowAttach, allowHangup, shutdown,
     get attaching() { return attaching; }, get released() { return released; },
     get legacyConnections() { return legacyConnections; },
@@ -416,14 +417,22 @@ for (const mode of ['speech','typed','cancelled'] as const) test('direct topic c
   await f.offer();await f.connected();
   f.send({type:'vision.start',generation:1});
   f.send({type:'vision.frame',generation:1,sequence:1,image:jpeg});
-  await until(()=>f.received('vision.state').some(e=>e.status==='sharing'),'The provider observation was not accepted');
+  await f.barrier();assert.equal(f.observationCalls,0,'Unsolicited frames must never reach the image model');
+  assert.equal(f.received('ready')[0]?.cameraMode,'on_demand');
   assert.equal(visibleReplies().length,0);
   assert.equal(context(),undefined,'An unauthored activity must not mention camera observations unsolicited');
-  if(mode==='speech'){
+  if(mode!=='typed'){
     f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
-    f.fromProvider({type:'session.input_transcript.delta',delta:'What can you see on my camera?'});
+    f.fromProvider({type:'session.input_transcript.delta',delta:'你看这个！'});
     f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
   } else f.send({type:'text',text:'What can you see on my camera?'});
+  if(mode==='typed'){
+    await f.barrier();
+    assert.equal(f.received('vision.capture').length,0);assert.equal(f.observationCalls,0);return;
+  }
+  await until(()=>f.received('vision.capture').length===1,'Spoken request did not ask for a fresh frame');
+  const requestId=f.received('vision.capture')[0].requestId;
+  for(const ticket of ['wrong-id',requestId,requestId])f.send({type:'vision.frame',generation:1,sequence:2,requestId:ticket,image:jpeg});
   await until(()=>!!context(),'An explicit camera question should attach its current visual reference');
   f.fromProvider({type:'session.thinking.appended',client_event_id:'unrelated-ack'});
   await f.barrier();
@@ -432,6 +441,7 @@ for (const mode of ['speech','typed','cancelled'] as const) test('direct topic c
     f.send({type:'vision.stop',generation:1});
     await until(()=>f.received('vision.state').some(e=>e.status==='off'),'Camera did not stop');
   }
+  assert.equal(f.observationCalls,1);
   const id=context()!.event_id;
   for(let i=0;i<2;i++)f.fromProvider({type:'session.thinking.appended',client_event_id:id});
   await f.barrier();
@@ -439,4 +449,34 @@ for (const mode of ['speech','typed','cancelled'] as const) test('direct topic c
   assert.equal(visibleReplies().length,mode==='cancelled'?0:1);
   assert.equal(f.providerEvents.some(e=>JSON.stringify(e).includes(jpeg)),false);
   assert.equal(f.journal.some(e=>JSON.stringify(e).includes(description)),false);
+});
+
+for(const outcome of ['rejected','interrupted'] as const)test('on-demand camera '+outcome+' preserves the call without reusing the image',async t=>{
+  let signal:AbortSignal|undefined,release!:()=>void;
+  const complete=new Promise<void>(resolve=>{release=resolve;});
+  const f=await fixture(t,{cameraObservation:'A private red sample.',onObserve:async current=>{signal=current;if(outcome==='rejected')throw new Error('private vendor detail');await complete;}});
+  await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
+  const speak=(words:string)=>{
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
+    f.fromProvider({type:'session.input_transcript.delta',delta:words});
+    f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
+  };
+  speak('I love robots.');
+  await until(()=>f.transcripts.some(item=>item.text==='I love robots.'),'Normal turn missing');
+  assert.equal(f.received('vision.capture').length,0);
+  speak('Look at this.');
+  await until(()=>f.received('vision.capture').length===1,'Camera shot not requested');
+  const jpeg=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
+  f.send({type:'vision.frame',generation:1,sequence:1,requestId:f.received('vision.capture')[0].requestId,image:jpeg});
+  await until(()=>!!signal,'Requested image was not observed');
+  if(outcome==='interrupted'){
+    speak('Wait a moment.');
+    await until(()=>!!signal?.aborted,'New learner turn did not abort old observation');release();
+  }else{
+    await until(()=>f.providerEvents.some(e=>e.type==='session.thinking.append'&&String(e.content).includes('authoritative camera state')&&String(e.content).includes('"cameraObservation":null')),'Missing honest fallback');
+  }
+  await f.barrier();assert.equal(f.observationCalls,1);
+  assert(!f.received('vision.state').some(e=>e.status==='error'));
+  assert(!JSON.stringify(f.providerEvents).includes('A private red sample.'));
+  assert(!JSON.stringify(f.browserEvents).includes('private vendor detail'));
 });

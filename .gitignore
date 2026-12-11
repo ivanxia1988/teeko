@@ -48,3 +48,5 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+/public/local-face-runtime/

@@ -7,9 +7,18 @@ export const normalizeClassroomSpeech=(text:string)=>text.toLowerCase().replace(
 export function requestedLearnerCamera(text:string):boolean{
  const input=normalizeClassroomSpeech(text);
  const english=input.replace(/^(?:hey )?(?:teeko|teacher) /,'').replace(/^please | please$/g,'');
+ const look=english.match(/^(?:(?:can|could|would) you )?(?:look at|take a look at) (?:this(?: thing)?|what i(?: am| m) (?:holding|showing))(?=$| )/);
+ if(look&&/^(?:now|in my hand|on camera|what (?:is it|is this|do you see|colou?r is it)|can you see it)?$/.test(english.slice(look[0].length).trim()))return true;
  if(/^(?:can|could|do) you see (?:me|my face|my camera|(?:what|the thing) i am (?:holding|showing))(?: now| on (?:my|the) camera| in (?:my|the) video)?$/.test(english))return true;
  if(/^(?:what (?:can|do) you see (?:in|on|through|from) (?:my|the) (?:camera|video)(?: now)?|what (?:am i|i m|i am) (?:holding|showing)(?: (?:up|now|on camera|in my hand))?|look (?:in|at) my camera)$/.test(english))return true;
- const chinese=input.replace(/ /g,'').replace(/^老师|^teeko/,'');
+ const chinese=input.replace(/ /g,'').replace(/^(?:嗯|诶|哎)?(?:teeko老师|老师|teeko)?/,'');
+ // ASR may remove punctuation between an invitation and the child's follow-up.
+ // Match the addressee and a physical referent; quoted speech and textbook objects stay ordinary turns.
+ const lookAt=chinese.match(/^(?:请)?你?(?:可以|能不能|能)?(?:看一下|看看|看下|看)(?:这个|我(?:手里|手上)(?:拿着|拿的|的)?(?:这个|东西))/);
+ if(lookAt){
+  const followup=chinese.slice(lookAt[0].length).replace(/^(?:啊|呀|哇|哦)/,'').replace(/(?:好不好|好么|好吗|可以吗|吗|吧|呀|啊|呢|哦)$/,'');
+  if(/^(?:这?(?:是(?:什么|啥)|是什么颜色)|你(?:觉得|猜)(?:这)?是什么|(?:请)?你?(?:看一下|看看|看下|看)我(?:手里|手上)(?:拿着|拿的|的)?(?:这个|东西)|我(?:手里|手上)拿的是什么)?$/.test(followup))return true;
+ }
  return /^(?:请)?你?(?:(?:现在)?(?:能|可以|有)?(?:看见|看到|看得见)(?:我|我的脸)(?:吗|么|了吗)|(?:能|可以)?(?:看见|看到|看得见)(?:摄像头|镜头|视频)里(?:的)?我(?:吗|么|了吗)|(?:看下|看看|看一下)?(?:我的)?(?:摄像头|镜头|视频)里(?:你)?(?:能)?(?:看到|有)(?:什么|啥)|我(?:手上|手里)?拿(?:着|的)?(?:什么|啥))$/.test(chinese);
 }
 

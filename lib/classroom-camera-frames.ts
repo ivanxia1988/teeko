@@ -12,7 +12,7 @@ export class ClassroomCameraFrames{
  constructor(dependencies:Partial<ClassroomCameraFramesDependencies>={}){
   this.dependencies={video:()=>document.createElement('video'),canvas:()=>document.createElement('canvas'),every:(callback,ms)=>setInterval(callback,ms),cancel:timer=>clearInterval(timer as ReturnType<typeof setInterval>),...dependencies};
  }
- start(stream:MediaStream,onFrame:(image:string)=>void,onError:(message:string)=>void){
+ start(stream:MediaStream,onFrame:(image:string)=>void,onError:(message:string)=>void,once=false){
   this.stop();const epoch=++this.epoch,video=this.dependencies.video();this.video=video;video.muted=true;video.playsInline=true;video.srcObject=stream;
   let busy=false;const valid=()=>epoch===this.epoch;
   const fail=()=>{if(!valid())return;this.stop();onError('画面分享已停止，请重新开启；语音课堂可以继续。');};
@@ -35,10 +35,10 @@ export class ClassroomCameraFrames{
     const bytes=new Uint8Array(await blob.arrayBuffer());if(!valid())return;
     if(bytes.length<4||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)throw new Error('jpeg');
     let binary='';for(let index=0;index<bytes.length;index+=8192)binary+=String.fromCharCode(...bytes.subarray(index,index+8192));
-    const image=btoa(binary);if(image.length>CLASSROOM_CAMERA_FRAME_BASE64||image.length>CLASSROOM_VISION_MAX_BASE64)throw new Error('size');if(valid())onFrame(image);
+    const image=btoa(binary);if(image.length>CLASSROOM_CAMERA_FRAME_BASE64||image.length>CLASSROOM_VISION_MAX_BASE64)throw new Error('size');if(valid()){if(once)this.stop();onFrame(image);}
    }catch{fail();}finally{busy=false;}
   };
-  try{void Promise.resolve(video.play()).then(()=>{if(valid())this.timer=this.dependencies.every(()=>{void capture();},CLASSROOM_VISION_FRAME_MS);}).catch(fail);}catch{fail();}
+  try{void Promise.resolve(video.play()).then(()=>{if(valid()){this.timer=this.dependencies.every(()=>{void capture();},CLASSROOM_VISION_FRAME_MS);if(once)void capture();}}).catch(fail);}catch{fail();}
  }
  stop(){
   this.epoch++;if(this.timer!==null)this.dependencies.cancel(this.timer);this.timer=null;

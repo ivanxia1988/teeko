@@ -28,7 +28,7 @@ type Dependencies={
  canSendQwen:()=>boolean;sendQwen:(image:string)=>boolean;
  status:(state:ClassroomVisionState)=>void;sharingChanged:(sharing:boolean)=>void;
  observed:(observation:ClassroomVisionObservation,first:boolean,receipt:ClassroomVisionReceipt)=>void;
- invalidated?:()=>void;observe?:ClassroomVisionObserver;
+ discarded?:()=>void;invalidated?:()=>void;observe?:ClassroomVisionObserver;
 };
 const integer=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>0&&Number(value)<=2_000_000_000;
 const keys=(value:Record<string,unknown>,allowed:string[])=>Object.keys(value).length===allowed.length&&Object.keys(value).every(key=>allowed.includes(key));
@@ -42,14 +42,16 @@ export type ClassroomVisionReceipt={generation:number;receivedAtMs:number;expire
 export class ClassroomVisionSession{
  private active=false;private closed=false;private generation=0;private sequence=0;
  private lastFrameAt=-Infinity;private lastSentAt=-Infinity;private nextObservationAt=-Infinity;private firstObservation=true;
- private waitingForFreshFrame=false;
+ private waitingForFreshFrame=false;private revision=0;
  private request:AbortController|null=null;private expiry:ReturnType<typeof setTimeout>|null=null;
  private frameRetry:ReturnType<typeof setTimeout>|null=null;
  private readonly now:()=>number;
  constructor(private readonly deps:Dependencies){this.now=deps.now??Date.now;}
+ get activeGeneration(){return this.generation;}
+ get captureDelay(){return Math.max(0,this.nextObservationAt-this.now(),950+Math.max(this.lastFrameAt,this.lastSentAt)-this.now());}
  get sharing(){return this.active&&!this.closed;}
  private publish(status:ClassroomVisionState['status'],message?:string,errorCode?:ClassroomVisionErrorCode){if(!this.closed)this.deps.status({status,generation:this.generation,...(message?{message}:{}),...(errorCode?{errorCode}:{})});}
- private clear(){this.request?.abort();this.request=null;if(this.expiry)clearTimeout(this.expiry);this.expiry=null;if(this.frameRetry)clearTimeout(this.frameRetry);this.frameRetry=null;}
+ private clear(){this.revision++;this.request?.abort();this.request=null;if(this.expiry)clearTimeout(this.expiry);this.expiry=null;if(this.frameRetry)clearTimeout(this.frameRetry);this.frameRetry=null;}
  private off(status:ClassroomVisionState['status']='off',message?:string,errorCode?:ClassroomVisionErrorCode){this.active=false;this.clear();this.deps.invalidated?.();this.deps.sharingChanged(false);this.publish(status,message,errorCode);}
  private failure(code:ClassroomVisionErrorCode='vision_provider_unavailable'){this.off('error','画面暂时无法分享，语音仍可继续。请重试。',code);}
  async handle(raw:Record<string,unknown>){
@@ -69,8 +71,8 @@ export class ClassroomVisionSession{
   this.sequence=raw.sequence;
   if(this.frameRetry)clearTimeout(this.frameRetry);this.frameRetry=null;
   const receivedAt=this.now();
-  const generation=this.generation,context=this.deps.context();
-  const current=()=>this.active&&!this.closed&&generation===this.generation&&raw.sequence===this.sequence&&context.key===this.deps.context().key&&this.now()-receivedAt<OBSERVATION_TTL;
+  const generation=this.generation,revision=this.revision,context=this.deps.context();
+  const current=()=>this.active&&!this.closed&&revision===this.revision&&generation===this.generation&&raw.sequence===this.sequence&&context.key===this.deps.context().key&&this.now()-receivedAt<OBSERVATION_TTL;
   // Keep only the newest bounded textbook frame while respecting pacing across generations.
   const retry=(delay:number)=>{if(this.deps.source==='board'){this.frameRetry=setTimeout(()=>{this.frameRetry=null;void processFrame();},delay);this.frameRetry.unref?.();}};
   const processFrame=async()=>{
@@ -107,6 +109,7 @@ export class ClassroomVisionSession{
   }).catch(error=>{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key)return;
    const code=classroomVisionErrorCode(error);
+   if(this.deps.discarded){this.deps.discarded();return;}
    if(this.deps.source!=='board'&&(code==='vision_result_rejected'||code==='vision_result_invalid')){
     // Discard only the observation. Capture and the normal sampling interval stay active.
     if(this.expiry){clearTimeout(this.expiry);this.expiry=null;this.deps.invalidated?.();}

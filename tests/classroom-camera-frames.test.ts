@@ -43,3 +43,9 @@ test('ended camera tracks stop frame generation without taking ownership of prev
  const h=harness();const stream={getVideoTracks:()=>[{readyState:'ended'}]} as unknown as MediaStream;
  h.owner.start(stream,image=>h.frames.push(image),message=>h.errors.push(message));await tick();h.fire();await tick();assert.equal(h.errors.length,1);assert.deepEqual(h.frames,[]);assert.equal(h.stopped,0);
 });
+
+test('one-shot capture reads the current image immediately and detaches without stopping preview tracks',async()=>{
+ const h=harness();h.owner.start(h.stream,image=>h.frames.push(image),message=>h.errors.push(message),true);
+ await tick();assert.equal(h.frames.length,1);h.fire();await tick();
+ assert.equal(h.frames.length,1);assert.equal(h.video.srcObject,null);assert.equal(h.stopped,0);
+});

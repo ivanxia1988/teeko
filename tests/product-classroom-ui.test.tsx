@@ -64,6 +64,15 @@ test('a topic classroom opened directly starts voice on a click without a separa
  check(screen.getByRole('button',{name:'暂停课堂'}));
 });
 
+test('GPT topic lessons require negotiated camera requests before sharing any frame',async()=>{
+ const f=fixture({...snapshot,preferences:{...snapshot.preferences,provider:'openai'}});
+ let required=false;
+ render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={options=>{required=options.requireOnDemandCamera===true;return f.voiceFactory(options);}}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+ await waitFor(()=>assert.equal(f.starts,1));
+ assert.equal(required,true);
+});
+
 test('topic retry waits for the prior connection to release after cancel',async()=>{
  let release!:()=>void;
  const waitForClose=new Promise<void>(resolve=>{release=resolve;});
