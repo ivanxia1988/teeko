@@ -1,3 +1,4 @@
+import { childAvatarId, type ChildAvatarId } from '../child-avatar';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
@@ -8,8 +9,8 @@ export class AccountError extends Error {
 }
 export type AccountPurpose = 'register' | 'reset';
 export type RegistrationMode = 'invitation' | 'topic';
-export type AccountUser = { id: string; email: string; profileComplete: boolean };
-export type AccountProfile = { name: string; ageRange: '8–9' | '10–11' | '12–13'; level: 'starter' | 'sentences' | 'conversation' | 'unsure' };
+export type AccountUser = { id: string; email: string; profileComplete: boolean; avatarId?: ChildAvatarId };
+export type AccountProfile = { name: string; ageRange: '8–9' | '10–11' | '12–13'; avatarId?: ChildAvatarId; level: 'starter' | 'sentences' | 'conversation' | 'unsure' };
 export type CodeDelivery = { email: string; code: string; purpose: AccountPurpose; idempotencyKey: string };
 export type PublicFlow = { purpose: AccountPurpose; stage: 'email' | 'code' | 'password'; email?: string; registration?: RegistrationMode };
 export type Invitation = { id: string; code: string; expiresAt: Date };
@@ -21,7 +22,7 @@ type FlowRow = {
 };
 type InvitationRow = { id: string; expires_at: Date; disabled_at: Date | null; redeemed_at: Date | null };
 type AccountRow = { id: string; email: string; password_hash: string; auth_version: number };
-const profileSchema = z.object({ name: z.string().trim().min(1).max(20).regex(/^[^\u0000-\u001f\u007f]+$/), ageRange: z.enum(['8–9', '10–11', '12–13']), level: z.enum(['starter', 'sentences', 'conversation', 'unsure']) }).strict();
+const profileSchema = z.object({ name: z.string().trim().min(1).max(20).regex(/^[^\u0000-\u001f\u007f]+$/), ageRange: z.enum(['8–9', '10–11', '12–13']), avatarId: childAvatarId.optional(), level: z.enum(['starter', 'sentences', 'conversation', 'unsure']) }).strict();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MINUTE = 60_000;
 const flowError = () => new AccountError('FLOW_INVALID', '验证已失效，请重新开始。', 410);
@@ -216,8 +217,8 @@ export class AccountService {
   }
   async session(token?: string): Promise<AccountUser | null> {
     if (!TOKEN.test(token ?? '')) return null;
-    const result = await this.pool.query<{ id: string; email: string; complete: boolean }>('SELECT a.id,a.email,EXISTS(SELECT 1 FROM teeko_profiles p WHERE p.account_id=a.id) AS complete FROM teeko_sessions s JOIN teeko_accounts a ON a.id=s.account_id AND a.auth_version=s.auth_version WHERE s.token_hash=$1 AND s.expires_at>$2', [this.digest('session', token!), this.date()]);
-    return result.rows[0] ? { id: result.rows[0].id, email: result.rows[0].email, profileComplete: result.rows[0].complete } : null;
+    const result = await this.pool.query<{ id: string; email: string; complete: boolean; avatar_id: ChildAvatarId | null }>('SELECT a.id,a.email,p.account_id IS NOT NULL AS complete,p.avatar_id FROM teeko_sessions s JOIN teeko_accounts a ON a.id=s.account_id AND a.auth_version=s.auth_version LEFT JOIN teeko_profiles p ON p.account_id=a.id WHERE s.token_hash=$1 AND s.expires_at>$2', [this.digest('session', token!), this.date()]);
+    return result.rows[0] ? { id: result.rows[0].id, email: result.rows[0].email, profileComplete: result.rows[0].complete, ...(result.rows[0].avatar_id && { avatarId: result.rows[0].avatar_id }) } : null;
   }
   async flow(token?: string): Promise<PublicFlow | null> {
     if (!TOKEN.test(token ?? '')) return null;
@@ -227,13 +228,17 @@ export class AccountService {
   async logout(token?: string): Promise<void> { if (TOKEN.test(token ?? '')) await this.pool.query('DELETE FROM teeko_sessions WHERE token_hash=$1', [this.digest('session', token!)]); }
   async cancelFlow(token?: string): Promise<void> { if (TOKEN.test(token ?? '')) await this.pool.query('UPDATE teeko_account_flows SET consumed_at=COALESCE(consumed_at,$1),otp_hash=NULL,otp_ready=false WHERE token_hash=$2', [this.date(), this.digest('flow', token!)]); }
   async getProfile(id: string): Promise<AccountProfile | null> {
-    return (await this.pool.query<AccountProfile>('SELECT name,age_range AS "ageRange",level FROM teeko_profiles WHERE account_id=$1', [id])).rows[0] ?? null;
+    const row = (await this.pool.query<AccountProfile & {avatar_id: ChildAvatarId | null}>('SELECT name,age_range AS "ageRange",level,avatar_id FROM teeko_profiles WHERE account_id=$1', [id])).rows[0];
+    if (!row) return null;
+    const {avatar_id, ...profile} = row;
+    return avatar_id ? {...profile, avatarId: avatar_id} : profile;
   }
   async saveProfile(id: string, input: AccountProfile): Promise<AccountProfile> {
     const parsed = profileSchema.safeParse(input);
     if (!parsed.success) throw new AccountError('PROFILE_INVALID', '请检查孩子称呼、年龄段和英语基础。');
     const profile = parsed.data;
-    await this.pool.query('INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(account_id) DO UPDATE SET name=EXCLUDED.name,age_range=EXCLUDED.age_range,level=EXCLUDED.level,updated_at=EXCLUDED.updated_at', [id, profile.name, profile.ageRange, profile.level, this.date()]);
-    return profile;
+    const result = await this.pool.query<{avatar_id: ChildAvatarId | null}>('INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at,avatar_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(account_id) DO UPDATE SET name=EXCLUDED.name,age_range=EXCLUDED.age_range,level=EXCLUDED.level,updated_at=EXCLUDED.updated_at,avatar_id=COALESCE(EXCLUDED.avatar_id,teeko_profiles.avatar_id) RETURNING avatar_id', [id, profile.name, profile.ageRange, profile.level, this.date(), profile.avatarId ?? null]);
+    const avatarId = result.rows[0].avatar_id;
+    return avatarId ? {...profile, avatarId} : profile;
   }
 }

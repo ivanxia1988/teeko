@@ -1,3 +1,4 @@
+import {hasWhalePictureOpening} from '../topic-learning';
 import {supportsTopicSpeechMark} from './topic-speech-mark';
 import type {ClassroomSnapshot} from '../classroom-contract';
 import {classroomInitialCue, GPT_ROBOT_HIGHLIGHT_MODEL, GPT_ROBOT_HIGHLIGHT_POLICY, gptRobotHighlightCue} from '../classroom-cues';
@@ -60,12 +61,12 @@ export function buildClassroomVoicePrompt(snapshot: ClassroomSnapshot, model: st
     supportsRobotHighlightCourse(snapshot.course);
   const instructions = buildTeacherInstructions(snapshot, teacher, state);
   const navigation = topicPageGuidance(snapshot);
-  const warming=topicWarmupRemaining(snapshot,state??readTeachingState({},snapshot.profile.level))>0;
+  const remaining=topicWarmupRemaining(snapshot,state??readTeachingState({},snapshot.profile.level));
   return {
     instructions: robotTools ? `${instructions}\n\n${GPT_ROBOT_HIGHLIGHT_POLICY}` : navigation
       ? `PAGE NAVIGATION\nFollow the latest application navigationGuidance for the current page, ahead of any earlier page instruction. ${navigation}\n\nTEACHING TURN\n${topicTurnPolicy}\n\nSPEECH MARK GUIDANCE\n${topicSpeechMarkPolicy}\n${JSON.stringify({ speechMarkGuidance: topicTeacherMarkPhrases(snapshot) })}\n\n${instructions}`
       : instructions,
-    initialCue: warming ? 'Begin a relaxed warm-up. Welcome the learner warmly and ask one easy question about how their day is going. Listen for their answer before a gentle social follow-up. Do not begin the lesson explanation yet.' : (robotTools ? gptRobotHighlightCue(step?.id) : packagedTopicEntryCue(snapshot, true)) ?? classroomInitialCue(step?.english ?? 'Listen to the learner.'),
+    initialCue: remaining===2 ? 'Begin a relaxed warm-up. Say hello warmly and ask how their day is going. Stop and listen. Save the picture and lesson question for after the warm-up.' : remaining===1 ? 'Continue the warm-up without another greeting. Respond to the learner and ask one gentle social follow-up, then wait.' : hasWhalePictureOpening(snapshot.course)&&snapshot.stepIndex===0 ? 'Bridge gently to the whale picture. Invite the learner to look at the mist, then ask “What’s in the spray?” and wait.'  : (robotTools ? gptRobotHighlightCue(step?.id) : packagedTopicEntryCue(snapshot, true)) ?? classroomInitialCue(step?.english ?? 'Listen to the learner.'),
     highlightModel: robotTools ? GPT_ROBOT_HIGHLIGHT_MODEL : null,
   };
 }

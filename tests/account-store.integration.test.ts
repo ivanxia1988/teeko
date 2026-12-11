@@ -17,6 +17,7 @@ async function fixture(t: TestContext) {
   await admin.query(`CREATE SCHEMA ${schema}`);
   const pool = new Pool({ connectionString: database, options: `-c search_path=${schema},public`, max: 8 });
   await pool.query(await readFile(new URL('../db/migrations/0001_accounts.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../db/migrations/0010_child_avatar.sql', import.meta.url), 'utf8'));
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); });
   const deliveries: CodeDelivery[] = [];
   let clock = new Date('2026-10-31T00:00:00Z');
@@ -223,6 +224,11 @@ test('PostgreSQL account lifecycle and transactional invitation invariants', { s
     const b = await f.service.register(await f.proof((await f.invite()).code, 'two@example.test'), 'fixture-pass-123', 'v1');
     const profile = { name: 'Leo', ageRange: '10–11' as const, level: 'unsure' as const };
     assert.deepEqual(await f.service.saveProfile(a.user.id, profile), profile);
+    const chosen={...profile,avatarId:'curls' as const};
+    assert.deepEqual(await f.service.saveProfile(a.user.id,chosen),chosen);
+    assert.deepEqual(await f.service.saveProfile(a.user.id,profile),chosen);
+    assert.deepEqual(await f.service.getProfile(a.user.id),chosen);
+    assert.equal((await f.service.session(a.sessionToken))?.avatarId,'curls');
     assert.equal((await f.service.session(a.sessionToken))?.profileComplete, true);
     assert.equal(await f.service.getProfile(b.user.id), null);
     await f.service.logout(a.sessionToken); assert.equal(await f.service.session(a.sessionToken), null);

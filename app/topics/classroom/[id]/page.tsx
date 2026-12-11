@@ -2,6 +2,8 @@ import {headers} from 'next/headers';
 import {notFound,redirect} from 'next/navigation';
 import {getAccountService} from '../../../../lib/server/account-runtime';
 import {accountCookie} from '../../../../lib/server/account-http';
+import {LegacyLessonNotice} from '../../../../components/topics/legacy-lesson-notice';
+import {readRuntimeEnv} from '../../../../lib/server/runtime-env';
 import {TopicClassroom} from '../../../../components/topics/topic-classroom';
 import {classroomId} from '../../../../components/product/classroom-request';
 import {getClassroomService} from '../../../../lib/server/classroom-runtime';
@@ -22,6 +24,10 @@ export default async function TopicClassroomPage({params}:{params:Promise<{id:st
  const user=await getAccountService().session(accountCookie(new Request('https://app.local',{headers:incoming}),'teeko_session')).catch(()=>null);
  if(!user)redirect(`/topics/login?next=${encodeURIComponent(`/topics/classroom/${id}`)}`);
  const state=await (await getClassroomService()).get(user.id,id).catch(error=>{if(error instanceof ClassroomError&&error.status===404)notFound();throw error;});
- if(!isTopicCourse(state.course))redirect(`/classroom/${id}`);
+ if(!isTopicCourse(state.course)){
+  if(readRuntimeEnv('TEEKO_TOPIC_ENTRY_ONLY')==='1')
+   return <LegacyLessonNotice id={id} title={state.course.title} ended={state.status==='ended'}/>;
+  redirect(`/classroom/${id}`);
+ }
  return <TopicClassroom id={id}/>;
 }

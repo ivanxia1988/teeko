@@ -48,6 +48,7 @@ export const TOPIC_CATALOG=([
  },
 ] satisfies TopicCard[]).map(card=>withTopicCoverArtwork(card));
 const topicIds=new Set<string>(TOPIC_CATALOG.map(topic=>topic.id));
+export const hasWhalePictureOpening=(course:Pick<PublishedCourse,'id'|'version'>):boolean=>course.id==='whale-snot-drones'&&course.version==='4';
 export const isTopicCourseId=(id:string):boolean=>topicIds.has(id);
 export const isTopicCourse=(course:Pick<PublishedCourse,'id'|'topic'>):boolean=>Boolean(course.topic)||isTopicCourseId(course.id);
 export const getTopic=(id:string):TopicCard|undefined=>TOPIC_CATALOG.find(topic=>topic.id===id);

@@ -27,7 +27,7 @@ export type ClassroomFeedback = {
 };
 export type ClassroomSnapshot = {
   id: string; course: PublishedCourse;
-  profile: { name: string; ageRange: string; level: string };
+  profile: { name: string; avatarId?: import('./child-avatar').ChildAvatarId; ageRange: string; level: string };
   preferences: ClassroomPreferences;
   status: 'preflight' | 'active' | 'paused' | 'ended';
   revision: number; connectionEpoch: number; stepIndex: number;

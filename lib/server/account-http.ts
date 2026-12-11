@@ -1,8 +1,9 @@
+import { childAvatarId, type ChildAvatarId } from '../child-avatar';
 import { z } from 'zod';
 
 type Purpose = 'register' | 'reset';
-type User = { id: string; email: string; profileComplete: boolean };
-type Profile = { name: string; ageRange: '8–9' | '10–11' | '12–13'; level: 'starter' | 'sentences' | 'conversation' | 'unsure' };
+type User = { id: string; email: string; profileComplete: boolean; avatarId?: ChildAvatarId };
+type Profile = { name: string; ageRange: '8–9' | '10–11' | '12–13'; avatarId?: ChildAvatarId; level: 'starter' | 'sentences' | 'conversation' | 'unsure' };
 export interface AccountBackend {
   verifyInvitation(code: string): Promise<{ flowToken: string }>;
   sendCode(purpose: Purpose, email: string, flowToken?: string, registration?: 'invitation' | 'topic'): Promise<{ flowToken: string; retryAfter: number }>;
@@ -31,7 +32,7 @@ const schemas = {
   register: z.object({ password, confirmation: password, agreed: z.literal(true) }).strict().refine(value => value.password === value.confirmation),
   login: z.object({ email, password: z.string().min(1).max(64) }).strict(),
   reset: passwordPair,
-  profile: z.object({ name: z.string().trim().min(1).max(20).regex(/^[^\u0000-\u001f\u007f]+$/), ageRange: z.enum(['8–9', '10–11', '12–13']), level: z.enum(['starter', 'sentences', 'conversation', 'unsure']) }).strict(),
+  profile: z.object({ name: z.string().trim().min(1).max(20).regex(/^[^\u0000-\u001f\u007f]+$/), ageRange: z.enum(['8–9', '10–11', '12–13']), avatarId: childAvatarId.optional(), level: z.enum(['starter', 'sentences', 'conversation', 'unsure']) }).strict(),
   empty: z.object({}).strict(),
 };
 class HttpProblem extends Error {

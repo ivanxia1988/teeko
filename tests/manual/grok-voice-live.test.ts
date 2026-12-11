@@ -27,7 +27,7 @@ const check=(value:unknown,code:FailureCode):void=>{if(!value)throw new ProbeFai
 const grokModelId='20000000-0000-4000-8000-000000000006';
 const nativeRequest='Please highlight the apple on this page.';
 const adultPhrase='I would like apples for our picnic.';
-const migrations=['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0004_admin_auth.sql','0005_model_credentials.sql','0006_classroom_journal.sql','0007_classroom_notes.sql','0008_grok_credentials.sql'];
+const migrations=['0001_accounts.sql','0010_child_avatar.sql','0002_classrooms.sql','0003_teacher_agents.sql','0004_admin_auth.sql','0005_model_credentials.sql','0006_classroom_journal.sql','0007_classroom_notes.sql','0008_grok_credentials.sql'];
 function disposableDatabase(value:string|undefined):string{
  try{
   if(!value)throw new Error();const url=new URL(value);

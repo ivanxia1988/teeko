@@ -11,7 +11,7 @@ if(database){const url=new URL(database);if(!['127.0.0.1','localhost','[::1]'].i
 async function fixture(t:TestContext){
  const admin=new Pool({connectionString:database}),schema=`admin_auth_test_${randomUUID().replaceAll('-','')}`;await admin.query(`CREATE SCHEMA ${schema}`);
  const pool=new Pool({connectionString:database,options:`-c search_path=${schema},public`,max:8});t.after(async()=>{await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
- for(const name of ['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0004_admin_auth.sql'])await pool.query(await readFile(new URL(`../db/migrations/${name}`,import.meta.url),'utf8'));
+ for(const name of ['0001_accounts.sql','0010_child_avatar.sql','0002_classrooms.sql','0003_teacher_agents.sql','0004_admin_auth.sql'])await pool.query(await readFile(new URL(`../db/migrations/${name}`,import.meta.url),'utf8'));
  let now=new Date('2026-11-01T01:00:00Z');const options={secret,now:()=>new Date(now)},auth=new AdminAuthService(pool,options);
  return {pool,auth,options,advance:(ms:number)=>{now=new Date(now.getTime()+ms);}};
 }

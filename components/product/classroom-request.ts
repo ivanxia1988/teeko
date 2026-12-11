@@ -1,3 +1,4 @@
+import { childAvatarId } from '../../lib/child-avatar';
 import { z } from 'zod';
 import type { ClassroomSnapshot, CourseCard, PublishedCourse } from '../../lib/classroom-contract';
 import { readingMarksSchema } from '../../lib/reading-mark-schema';
@@ -14,7 +15,7 @@ const courseFields = { id:z.string().min(1),version:z.string().min(1),title:z.st
 export const classroomId = z.string().uuid();
 export const publishedCourseSchema: z.ZodType<PublishedCourse> = z.object({...courseFields,cover:cover.optional(),topic:z.object({category:z.enum(['science','life']),difficulty:z.enum(['starter','intermediate'])}).optional(),pages:z.array(page).min(1),steps:z.array(step).min(1)});
 export const classroomSnapshotSchema: z.ZodType<ClassroomSnapshot> = z.object({
- id:classroomId,course:publishedCourseSchema,profile:z.object({name:z.string(),ageRange:z.string(),level:z.string()}),preferences:classroomPreferencesSchema,
+ id:classroomId,course:publishedCourseSchema,profile:z.object({avatarId:childAvatarId.optional(),name:z.string(),ageRange:z.string(),level:z.string()}),preferences:classroomPreferencesSchema,
  status:z.enum(['preflight','active','paused','ended']),revision:z.number().int().nonnegative(),connectionEpoch:z.number().int().nonnegative(),stepIndex:z.number().int().nonnegative(),elapsedSeconds:z.number().nonnegative(),remainingSeconds:z.number().nonnegative(),maxSeconds:z.number().positive(),
  outcomes:z.array(z.object({stepId:z.string(),status:z.enum(['independent','assisted','skipped','unassessed'])})),teacherObjectIds:z.array(z.string()),feedback:z.object({id:z.string(),kind:z.enum(['correct','retry','ambiguous','hint','skipped']),message:z.string()}).nullable(),endReason:z.enum(['manual','content_completed','time_limit','daily_limit']).nullable(),startedAt:z.string(),endedAt:z.string().nullable(),reportStatus:z.literal('unavailable')
 });

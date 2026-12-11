@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Check, ExternalLink } from 'lucide-react';
+import {shelfCard} from '../../lib/topic-shelf';
+import { ArrowRight } from 'lucide-react';
 import { isTopicCourse, topicCatalogResponseSchema, topicHistoryResponseSchema, type TopicCard, type TopicHistoryResponse } from '../../lib/topic-learning';
 import type { TopicPromptPreview } from '../../lib/topic-prompt-preview';
 import type { ClassroomVoiceStart } from '../../lib/classroom-voice-client';
@@ -11,11 +12,13 @@ import { closeTopicVoiceStart, discardTopicVoiceStart, offerTopicVoiceStart, ope
 import { AccountRequestError, accountRequest, childProfile, errorMessage, profileResponse, type ChildProfile } from '../product/account-request';
 import { classroomOptionsResponse, classroomResponse, readClassroom } from '../product/classroom-request';
 import { TopicBackLink, TopicMessage, TopicsHeader, navigateTopic, topicLoginPath, useTopicAccount } from './topics-shell';
+import { defaultChildAvatar } from '../../lib/child-avatar';
+import { ChildAvatarPicker, ChildAvatar } from './child-avatar';
 import { TopicPromptPanel } from './topic-prompt-preview';
 
 type Readiness = { status: 'profile' } | { status: 'ready'; configured: boolean; active: TopicHistoryResponse['activeClassroom'] } | { status: 'unavailable'; message: string };
 type TopicDetailProps = { topicId: string; start?: boolean; navigate?: (path: string) => void; promptPreview?: TopicPromptPreview | null };
-const initialProfile: ChildProfile = { name: '', ageRange: '10–11', level: 'unsure' };
+const initialProfile: ChildProfile = { avatarId: defaultChildAvatar, name: '', ageRange: '10–11', level: 'unsure' };
 
 export function TopicDetailRoute(props: Omit<TopicDetailProps, 'navigate'>) {
   const router = useRouter();
@@ -82,7 +85,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
     try {
       const saved = await accountRequest('/profile', profileResponse, { method: 'PATCH', body: parsed.data });
       if (!saved.profile) throw new Error('档案尚未保存，请重试。');
-      if (mounted.current) { setProfileOpen(false); refreshReadiness(); }
+      if (mounted.current) { account.savedAvatar(saved.profile.avatarId); setProfileOpen(false); refreshReadiness(); }
     } catch (failure) {
       if (!mounted.current) return;
       if (failure instanceof AccountRequestError && failure.status === 401) navigate(topicLoginPath(next));
@@ -156,19 +159,20 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
   }
   const needsProvider = readiness?.status === 'ready' && !readiness.configured;
   return <main className="tk-product tk-topics">
-    <TopicsHeader user={account.user} loading={account.loading}/>
+    <TopicsHeader user={account.user} loading={account.loading} onAvatarSaved={account.savedAvatar}/>
     <div className="tk-topic-content">
-      <TopicBackLink/>
+      {profileOpen && <TopicBackLink/>}
       {loading ? <p className="tk-topic-loading" role="status">正在打开教材…</p>
         : loadError ? <TopicMessage title="教材暂时无法读取" retry={() => { setLoading(true); setLoadError(''); setAttempt(value => value + 1); }}><p role="alert">{loadError}</p></TopicMessage>
         : !topic ? <TopicMessage title="这个主题暂未开放"><Link href="/topics" className="tk-topic-button">看看其他主题</Link></TopicMessage>
         : profileOpen && account.user && readiness?.status === 'profile' ? <section className="tk-topic-prepare" aria-labelledby="topic-prepare-title">
           <div className="tk-topic-prepare-heading"><h1 id="topic-prepare-title">先认识一下</h1><p>{topic.title}</p></div>
           <div className="tk-topic-prepare-grid">
-            <aside className="tk-topic-ready-teacher"><img src="/prototype-assets/pose-idle-listening.svg" alt="Teeko 小麻雀老师"/></aside>
+            <aside className="tk-topic-ready-portrait" aria-label="课堂头像预览"><ChildAvatar id={profile.avatarId}/></aside>
             <form className="tk-topic-setup" onSubmit={event => { event.preventDefault(); void saveProfile(); }}>
               {error && <p className="tk-topic-error" role="alert">{error}</p>}
               <fieldset disabled={busy} className="tk-topic-fields">
+                <ChildAvatarPicker value={profile.avatarId} onChange={avatarId=>setProfile(current=>({...current,avatarId}))}/>
                 <label>孩子的称呼<input autoComplete="nickname" maxLength={20} value={profile.name} onChange={event => setProfile(current => ({ ...current, name: event.target.value }))}/></label>
                 <label>年龄<select value={profile.ageRange} onChange={event => setProfile(current => ({ ...current, ageRange: event.target.value as ChildProfile['ageRange'] }))}>{(['8–9', '10–11', '12–13'] as const).map(age => <option value={age} key={age}>{age} 岁</option>)}</select></label>
                 <label>英语基础<select value={profile.level} onChange={event => setProfile(current => ({ ...current, level: event.target.value as ChildProfile['level'] }))}><option value="unsure">不确定，聊一聊再了解</option><option value="starter">刚开始学，认识 Hello、apple</option><option value="sentences">能说简单句，例如 I like apples.</option><option value="conversation">能用英语聊兴趣、学校或周末</option></select></label>
@@ -177,11 +181,11 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
               <button type="button" className="tk-topic-text-button" disabled={busy} onClick={() => setProfileOpen(false)}>回看教材</button>
             </form>
           </div>
-        </section> : <div className="tk-topic-detail-grid">
+        </section> : <div className="museum-detail">
           <section className="tk-topic-detail-copy">
-            <div className="tk-topic-meta"><span>{topic.categoryLabel}</span><span>{topic.difficultyLabel}</span><span>{topic.durationMinutes} 分钟</span></div>
-            <h1>{topic.title}</h1>
-            <p>{topic.description}</p>
+            <div className="tk-topic-meta">{shelfCard(topic).group} · {topic.durationMinutes} 分钟</div>
+            <h1>{shelfCard(topic).name}</h1>
+            <p>{shelfCard(topic).question}</p>
             {(account.error || error) && <p role="alert" className="tk-topic-error">{account.error || error}</p>}
             {active ? <div className="tk-topic-active">
               <strong>还有一次学习尚未结束</strong>
@@ -192,24 +196,12 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
               <button type="button" className="tk-topic-button is-outline" onClick={refreshReadiness}>重新读取</button>
             </div> : needsProvider ? <>
               <p role="status">上次选择的语音老师暂不可用。</p>
-              <Link href="/topics/me#teaching-preferences" className="tk-topic-button is-outline">教学偏好<ArrowRight size={16}/></Link>
+              <button type="button" className="tk-topic-button is-outline" onClick={refreshReadiness}>重新检查</button>
             </> : <button className="tk-topic-button is-start" type="button" disabled={busy || account.loading || (!!account.user && !readiness)} onClick={() => { void begin(); }}>
-              {busy ? '正在准备课堂…' : account.error ? '重新连接账号' : account.user ? '开始上课' : '和 Teeko 一起学'}<ArrowRight size={17}/>
+              {busy ? '正在准备课堂…' : account.error ? '重新连接账号' : '开始上课'}<ArrowRight size={17}/>
             </button>}
-            <div className="tk-topic-objectives">
-              <h2>这次我们会…</h2>
-              <ul>{topic.objectives.map(item => <li key={item}><Check size={16}/>{item}</li>)}</ul>
-              <div className="tk-topic-words" lang="en">{topic.words.map(word => <span key={word}>{word}</span>)}</div>
-            </div>
           </section>
-          <article className="tk-topic-paper" aria-label="教材预览">
-            <img className="tk-topic-preview-image" src={topic.preview.image} width={topic.preview.width} height={topic.preview.height} alt={`${topic.title}教材插画`}/>
-            <div className="tk-topic-paper-copy">
-              <h2 lang="en">{topic.subtitle}</h2>
-              <p lang="en" className="tk-topic-preview-passage">{topic.preview.passage}</p>
-              {topic.source && <a className="tk-topic-source" href={topic.source.url} target="_blank" rel="noopener noreferrer">素材来源 · {topic.source.title}<ExternalLink size={14}/></a>}
-            </div>
-          </article>
+          <figure aria-label="教材预览"><img src={shelfCard(topic).image} alt={`${shelfCard(topic).name}教材插画`}/></figure>
         </div>}
       {promptPreview && <TopicPromptPanel preview={promptPreview}/>}
     </div>

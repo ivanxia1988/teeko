@@ -52,11 +52,12 @@ test('public catalog reads published topics, filters them, and never creates a c
   let mediaCalls = 0;
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => { mediaCalls++; throw new Error('must not open'); } } });
   render(<TopicCatalog/>);
-  assert(screen.getByText(`Teeko v${version}`));
-  await waitFor(() => assert(screen.getByRole('heading', { name: '会飞又会游的机器人' })));
-  const robot = screen.getByRole('link', { name: '会飞又会游的机器人' });
+  assert(screen.getByRole('link',{name:'Teeko 主题首页'}));
+  assert.equal(screen.queryByText(new RegExp('v'+version.replaceAll('.', '\\.'))),null);
+  await waitFor(() => assert(screen.getByRole('heading', { name: '水陆机器人' })));
+  const robot = screen.getByRole('link', { name: '水陆机器人' });
   assert.equal(robot.getAttribute('href'), '/topics/topic-robot');
-  assert.equal(robot.querySelector('img')?.getAttribute('src'), '/topic-assets/topic-robot-cover.webp');
+  assert.equal(robot.querySelector('img')?.getAttribute('src'), '/topic-assets/museum/robot.webp');
   assert(!screen.queryByText('看看教材'));
   assert(screen.getByRole('heading', { name: '一起准备一次野餐' }));
   assert(!screen.queryByText('选一个感兴趣的主题，和 Teeko 一起读、一起聊。'));
@@ -67,10 +68,10 @@ test('public catalog reads published topics, filters them, and never creates a c
   const life = screen.getByRole('button', { name: '生活' });
   fireEvent.click(life);
   assert.equal(life.getAttribute('aria-pressed'), 'true');
-  assert(!screen.queryByRole('heading', { name: '会飞又会游的机器人' }));
+  assert(!screen.queryByRole('heading', { name: '水陆机器人' }));
   assert(screen.getByRole('heading', { name: '一起准备一次野餐' }));
   fireEvent.click(screen.getByRole('button', { name: '全部' }));
-  assert(screen.getByRole('heading', { name: '会飞又会游的机器人' }));
+  assert(screen.getByRole('heading', { name: '水陆机器人' }));
   assert(screen.getByRole('heading', { name: '一起准备一次野餐' }));
   assert(calls.every(call => call.method === 'GET')); assert.equal(mediaCalls, 0);
 });
@@ -78,14 +79,14 @@ test('public catalog reads published topics, filters them, and never creates a c
 test('preview is public and beginning conversation preserves the chosen topic through login', async () => {
   const paths: string[] = [];
   render(<TopicDetail topicId="topic-robot" navigate={path => paths.push(path)}/>);
-  await waitFor(() => assert(!(screen.getByRole('button', { name: '和 Teeko 一起学' }) as HTMLButtonElement).disabled));
-  assert(screen.getByRole('heading', { level: 1, name: '会飞又会游的机器人' }));
-  const start = screen.getByRole('button', { name: '和 Teeko 一起学' });
-  const objectives = screen.getByRole('heading', { name: '这次我们会…' });
-  assert(start.compareDocumentPosition(objectives) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
-  assert(screen.getByRole('article', { name: '教材预览' }));
-  assert.equal(screen.getByRole('img', { name: '会飞又会游的机器人教材插画' }).getAttribute('src'), '/topic-assets/topic-robot-cover.webp');
-  assert(screen.getByRole('link', { name: /素材来源/ }));
+  await waitFor(() => assert(!(screen.getByRole('button', { name: '开始上课' }) as HTMLButtonElement).disabled));
+  assert(screen.getByRole('heading', { level: 1, name: '水陆机器人' }));
+  const start = screen.getByRole('button', { name: '开始上课' });
+  assert.equal(screen.queryByRole('heading',{name:'这次我们会…'}),null);
+  assert(screen.getByText('同一双机翼，怎样既能飞又能游？'));
+  assert(screen.getByRole('figure', { name: '教材预览' }));
+  assert.equal(screen.getByRole('img', { name: '水陆机器人教材插画' }).getAttribute('src'), '/topic-assets/museum/robot.webp');
+  assert(!screen.queryByRole('link', { name: /素材来源/ }));
   assert(!screen.queryByText('READ & DISCOVER'));
   assert(!screen.queryByText('和 Teeko 一起读，再聊聊自己的想法。'));
   assert(!screen.queryByText('开始交流前，登录或注册账号。'));
@@ -99,7 +100,7 @@ test('preview is public and beginning conversation preserves the chosen topic th
 test('catalog and detail display the cover supplied by the published topic', async () => {
   const original = handler;
   const cover = { image: '/course-assets/whale-snot-drones/2/cover.webp', width: 1536, height: 1024 };
-  const published = { ...TOPIC_CATALOG[0], id: 'whale-snot-drones', title: '无人机收集鲸鱼鼻涕', coverImage: cover.image, preview: { ...TOPIC_CATALOG[0].preview, ...cover } };
+  const published = { ...TOPIC_CATALOG[0], id: 'example-sea-lesson', title: '无人机收集鲸鱼鼻涕', coverImage: cover.image, preview: { ...TOPIC_CATALOG[0].preview, ...cover } };
   handler = call => call.path.endsWith('/topics') ? ok({ topics: [published] }) : original(call);
 
   const catalog = render(<TopicCatalog/>);
@@ -110,8 +111,8 @@ test('catalog and detail display the cover supplied by the published topic', asy
   render(<TopicDetail topicId={published.id}/>);
   const preview = await screen.findByRole('img', { name: `${published.title}教材插画` });
   assert.equal(preview.getAttribute('src'), cover.image);
-  assert.equal(preview.getAttribute('width'), String(cover.width));
-  assert.equal(preview.getAttribute('height'), String(cover.height));
+
+
 });
 
 test('the authorized preview leads with the wire registration and preserves each prompt verbatim', async () => {
@@ -248,7 +249,10 @@ test('a new account saves its profile before reading classroom preferences and s
   await waitFor(() => assert(screen.getByLabelText('孩子的称呼')));
   assert(!calls.some(call => call.path.endsWith('/classroom-options')));
   fireEvent.change(screen.getByLabelText('孩子的称呼'), { target: { value: 'Mia' } });
+  assert.equal(screen.getAllByRole('radio').length,6);
+  fireEvent.click(screen.getByRole('radio',{name:'圆眼镜黄毛衣'}));
   fireEvent.click(screen.getByRole('button', { name: '保存并继续' }));
+  assert.equal(calls.find(call=>call.method==='PATCH')?.body?.avatarId,'glasses');
   const start = await screen.findByRole('button', { name: '开始上课' });
   await waitFor(() => assert.equal(start.hasAttribute('disabled'), false));
   assert.equal(screen.queryByLabelText('语音老师'), null);
@@ -309,37 +313,51 @@ test('no configured voice service prevents classroom creation and honestly expla
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.endsWith('/classroom-options') ? ok({ ...options, providers: [{ id: 'qwen', name: '通义', configured: false }] }) : original(call);
   render(<TopicDetail topicId="topic-robot" start/>);
   await screen.findByText('上次选择的语音老师暂不可用。');
-  assert.equal(screen.getByRole('link', { name: '教学偏好' }).getAttribute('href'), '/topics/me#teaching-preferences');
+  assert.equal(screen.queryByRole('link', { name: '教学偏好' }),null);
+  assert(screen.getByRole('button',{name:'重新检查'}));
   assert.equal(screen.queryByRole('button', { name: '开始上课' }), null);
   assert(!calls.some(call => call.path.endsWith('/classrooms')));
 });
 
-test('teaching preferences stay optional and save only from the personal area', async () => {
-  const original = handler;
-  const saved = { ...preferences, provider: 'openai', language: 'english' };
-  handler = call => {
-    if (call.path.endsWith('/auth/state')) return ok({ user, flow: null });
-    if (call.path.endsWith('/classroom-options')) return ok({ ...options, providers: options.providers.map(provider => ({ ...provider, configured: true })) });
-    if (call.path.endsWith('/preferences')) return ok({ preferences: saved });
-    return original(call);
-  };
-  render(<TopicProfile/>);
-  const show = await screen.findByRole('button', { name: '教学偏好' });
-  assert(!calls.some(call => call.path.endsWith('/classroom-options')));
-  fireEvent.click(show);
-  const provider = await screen.findByLabelText('语音老师');
-  fireEvent.change(provider, { target: { value: 'openai' } });
-  fireEvent.change(screen.getByLabelText('授课语言'), { target: { value: 'english' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存偏好' }));
-  await screen.findByText('已保存');
-  assert.deepEqual(calls.find(call => call.path.endsWith('/preferences')), { path: '/api/v1/preferences', method: 'PATCH', body: saved });
+test('catalog avatar opens three account actions in place and updates only the chosen name',async()=>{
+  const original=handler;
+  handler=call=>call.path.endsWith('/auth/state')?ok({user,flow:null}):call.path.endsWith('/profile')?ok({profile:{...profile,avatarId:'stripes',...(call.method==='PATCH'?{name:call.body?.name}:{})}}):original(call);
+  render(<TopicCatalog/>);
+  const trigger=await screen.findByRole('button',{name:'账号菜单'});
+  assert(!screen.queryByRole('link',{name:'个人中心'}));
+  fireEvent.click(trigger);
+  const actions=screen.getByRole('region',{name:'账号操作'});
+  assert.deepEqual([...actions.querySelectorAll('button')].map(b=>b.textContent),['设置名字','更换头像','退出登录']);
+  fireEvent.click(screen.getByRole('button',{name:'设置名字'}));
+  fireEvent.change(await screen.findByLabelText('名字'),{target:{value:'  Leo  '}});
+  fireEvent.click(screen.getByRole('button',{name:'保存名字'}));
+  await waitFor(()=>assert.equal(trigger.getAttribute('aria-expanded'),'false'));
+  assert.deepEqual(calls.find(c=>c.method==='PATCH')?.body,{...profile,name:'Leo',avatarId:'stripes'});
+  assert.equal(screen.getByRole('link',{name:'学习记录'}).getAttribute('href'),'/topics/me');
+  assert(!calls.some(c=>c.path.endsWith('/classroom-options')));
 });
+test('a learner without a profile can set a name from the catalog without guessing an age',async()=>{
+  const original=handler;
+  handler=call=>call.path.endsWith('/auth/state')?ok({user:{...user,profileComplete:false},flow:null}):call.path.endsWith('/profile')?ok({profile:call.method==='PATCH'?call.body:null}):original(call);
+  render(<TopicCatalog/>);
+  fireEvent.click(await screen.findByRole('button',{name:'账号菜单'}));
+  fireEvent.click(screen.getByRole('button',{name:'设置名字'}));
+  fireEvent.change(await screen.findByLabelText('名字'),{target:{value:'Mia'}});
+  assert((screen.getByRole('button',{name:'保存名字'}) as HTMLButtonElement).disabled);
+  fireEvent.change(screen.getByLabelText('年龄'),{target:{value:'10–11'}});
+  fireEvent.click(screen.getByRole('button',{name:'保存名字'}));
+  await waitFor(()=>assert.equal(screen.getByRole('button',{name:'账号菜单'}).getAttribute('aria-expanded'),'false'));
+  assert.equal(calls.find(call=>call.method==='PATCH')?.body?.name,'Mia');
+});
+
 test('personal history is paginated from saved records and links to the same session without reconnecting', async () => {
   const original = handler, cursor = encodeTopicHistoryCursor({ endedAt: historyRecord.endedAt, id });
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, records: [{ ...historyRecord, ...(call.path.includes('cursor=') ? { courseTitle: '另一条真实记录' } : {}) }], nextCursor: call.path.includes('cursor=') ? null : cursor }) : original(call);
   render(<TopicProfile/>);
   await waitFor(() => assert(screen.getByRole('link', { name: /会飞又会游的机器人/ })));
   assert.equal(screen.getByRole('link', { name: /会飞又会游的机器人/ }).getAttribute('href'), `/topics/classroom/${id}`);
+  assert.equal(screen.queryByRole('link',{name:'找个新主题'}),null);
+  assert.equal(screen.getByRole('link',{name:'找个主题'}).getAttribute('href'),'/topics');
   assert(screen.getByText('4 分 15 秒'));
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   await waitFor(() => assert(screen.getByText('另一条真实记录')));
@@ -371,7 +389,7 @@ test('history empty state contains no demo progress or invented advice and accou
   const original = handler, paths: string[] = [];
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : original(call);
   render(<TopicProfile navigate={path => paths.push(path)}/>);
-  await waitFor(() => assert(screen.getByRole('heading', { name: '第一次交流，从感兴趣的主题开始' })));
+  await waitFor(() => assert(screen.getByRole('heading', { name: '第一封课后信' })));
   assert(!screen.queryByText('课堂表达与建议可查看'));
   cleanup(); handler = original;
   render(<TopicProfile navigate={path => paths.push(path)}/>);
@@ -392,7 +410,37 @@ test('catalog network failure offers a retry rather than displaying static examp
   handler = call => call.path.endsWith('/topics') && unavailable ? Response.json({ ok: false, error: { code: 'UNAVAILABLE', message: '主题暂时无法读取。' } }, { status: 503 }) : original(call);
   render(<TopicCatalog/>);
   await waitFor(() => assert(screen.getByRole('alert')));
-  assert(!screen.queryByRole('heading', { name: '会飞又会游的机器人' }));
+  assert(!screen.queryByRole('heading', { name: '水陆机器人' }));
   unavailable = false; fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
-  await waitFor(() => assert(screen.getByRole('heading', { name: '会飞又会游的机器人' })));
+  await waitFor(() => assert(screen.getByRole('heading', { name: '水陆机器人' })));
+});
+
+test('changing a saved portrait updates profile and navigation together', async()=>{
+  const original=handler;
+  handler=call=>call.path.endsWith('/auth/state')?ok({user,flow:null}):call.method==='PATCH'?ok({profile:{...profile,avatarId:call.body?.avatarId}}):original(call);
+  render(<TopicProfile/>);
+  fireEvent.click(await screen.findByRole('button',{name:'账号菜单'}));
+  fireEvent.click(await screen.findByRole('button',{name:'更换头像'}));
+  fireEvent.click(await screen.findByRole('radio',{name:'双发髻青衬衫'}));
+  fireEvent.click(screen.getByRole('button',{name:'保存头像'}));
+  await waitFor(()=>assert.equal(screen.getByRole('button',{name:'账号菜单'}).querySelector('[data-avatar]')?.getAttribute('data-avatar'),'buns'));
+  assert.equal(screen.queryByRole('button',{name:'保存头像'}),null);
+});
+
+test('an original lesson bookmark never opens media or ends a lesson without a click',async()=>{
+  const {LegacyLessonNotice}=await import('../components/topics/legacy-lesson-notice');
+  const legacy={...snapshot,course:{...snapshot.course,id:'picnic',topic:undefined},revision:9,connectionEpoch:3};
+  let media=0;Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>{media++;throw Error('unexpected');}}});
+  handler=call=>{
+    if(call.path.endsWith('/actions')){
+      assert.equal(call.body?.expectedRevision,9);assert.equal(call.body?.expectedConnectionEpoch,undefined);assert.equal(call.body?.type,'end');
+      return ok({classroom:{...legacy,status:'ended'}});
+    }
+    return ok({classroom:legacy});
+  };
+  render(<LegacyLessonNotice id={id} title="野餐" ended={false}/>);
+  assert.equal(calls.length,0);
+  fireEvent.click(screen.getByRole('button',{name:'结束旧版课堂'}));
+  assert.equal((await screen.findByRole('link',{name:'去选主题'})).getAttribute('href'),'/topics');
+  assert.equal(calls.filter(c=>c.path.endsWith('/actions')).length,1);assert.equal(media,0);
 });

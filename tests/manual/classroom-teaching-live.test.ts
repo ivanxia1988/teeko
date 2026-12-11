@@ -33,7 +33,7 @@ test('real Qwen classroom teaching tools with synthetic sources and a simulated 
   ()=>pool.end(),async()=>{if(schemaCreated)await admin.query(`DROP SCHEMA ${schema} CASCADE`);},()=>admin.end(),
  ]);});
  await admin.query(`CREATE SCHEMA ${schema}`);schemaCreated=true;
- for(const name of ['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0006_classroom_journal.sql','0007_classroom_notes.sql'])await pool.query(await readFile(new URL(`../../db/migrations/${name}`,import.meta.url),'utf8'));
+ for(const name of ['0001_accounts.sql','0010_child_avatar.sql','0002_classrooms.sql','0003_teacher_agents.sql','0006_classroom_journal.sql','0007_classroom_notes.sql'])await pool.query(await readFile(new URL(`../../db/migrations/${name}`,import.meta.url),'utf8'));
  await publishTrialCourses(pool);const owner=randomUUID();
  await pool.query("INSERT INTO teeko_accounts(id,email,password_hash,consent_version,consented_at,created_at) VALUES($1,$2,'synthetic','v1',now(),now())",[owner,`${owner}@example.test`]);await pool.query("INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at) VALUES($1,'Synthetic learner','10–11','starter',now())",[owner]);
  const service=new ClassroomService(pool,{maxSeconds:90,dailySeconds:180,assess:async()=>({decision:'retry',confidence:'high',reason:'Synthetic fixed assessment',suggestedResponse:'I like apples.',nextAction:'model'})});

@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Settings2 } from 'lucide-react';
 import type { ClassroomPreferences } from '../../lib/classroom-contract';
 import { accountRequest, errorMessage } from '../product/account-request';
 import { classroomOptionsResponse, savedPreferencesResponse } from '../product/classroom-request';
@@ -12,13 +11,12 @@ function loadPreferences(signal: AbortSignal) {
 }
 
 export function TopicPreferences() {
-  const [open, setOpen] = useState(false), [options, setOptions] = useState<Options | null>(null);
+  const [options, setOptions] = useState<Options | null>(null);
   const [attempt, setAttempt] = useState(0), [busy, setBusy] = useState(false);
   const [error, setError] = useState(''), [saved, setSaved] = useState(false);
   const save = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     void loadPreferences(controller.signal).then(value => {
       if (!controller.signal.aborted) setOptions(value);
@@ -26,7 +24,7 @@ export function TopicPreferences() {
       if (!controller.signal.aborted) setError(errorMessage(failure));
     });
     return () => { controller.abort(); save.current?.abort(); };
-  }, [open, attempt]);
+  }, [attempt]);
 
   function change<K extends keyof ClassroomPreferences>(key: K, value: ClassroomPreferences[K]) {
     setSaved(false);
@@ -54,11 +52,7 @@ export function TopicPreferences() {
   const preferences = options?.preferences;
   const configured = options?.providers.some(provider => provider.id === preferences?.provider && provider.configured);
   return <section id="teaching-preferences" className="tk-topic-preferences">
-    <button type="button" className="tk-topic-button is-outline is-small" aria-expanded={open} aria-controls="topic-settings-form" disabled={busy} onClick={() => {
-      setOpen(value => !value);
-      setOptions(null); setError(''); setSaved(false);
-    }}><Settings2 size={16}/>教学偏好</button>
-    {open && <form id="topic-settings-form" className="tk-topic-setup" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <form id="topic-settings-form" className="tk-topic-setup" onSubmit={event => { event.preventDefault(); void submit(); }}>
       {error && <p className="tk-topic-error" role="alert">{error}</p>}
       {options && preferences ? <fieldset className="tk-topic-fields" disabled={busy}>
         <div className="tk-topic-pref-grid">
@@ -69,6 +63,6 @@ export function TopicPreferences() {
         </div>
         <div><button type="submit" className="tk-topic-button is-small" disabled={!configured}>{busy ? '正在保存…' : '保存偏好'}</button>{saved && <span className="tk-topic-saved" role="status">已保存</span>}</div>
       </fieldset> : error ? <button type="button" className="tk-topic-button is-small" onClick={() => { setError(''); setAttempt(value => value + 1); }}>重新读取</button> : <p role="status">正在读取教学偏好…</p>}
-    </form>}
+    </form>
   </section>;
 }

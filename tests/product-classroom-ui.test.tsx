@@ -11,7 +11,7 @@ const { render, screen, fireEvent, waitFor, cleanup, act } = await import('@test
 const { Courses } = await import('../components/product/courses.tsx');
 const { Classroom, checkClassroomMicrophone } = await import('../components/product/classroom.tsx');
 const { TopicRecap } = await import('../components/topics/topic-recap.tsx');
-afterEach(cleanup); after(() => dom.window.close());
+afterEach(()=>{cleanup();Reflect.deleteProperty(navigator,"permissions");}); after(() => dom.window.close());
 export const snapshot: ClassroomSnapshot = {
  id:'10000000-0000-4000-8000-000000000001', course:{id:'picnic',version:'1',title:'一起去野餐',subtitle:"Let's have a picnic!",description:'聊聊喜欢的水果。',words:['apple','banana'],objectives:['认识水果','说说喜欢什么'],durationMinutes:8,pages:[{id:'p1',image:'/course-assets/picnic-v1.svg',width:900,height:720,objects:[{id:'apple',label:'apple',chinese:'苹果',box:{x:.15,y:.3,w:.25,h:.35}}]}],steps:[{id:'find-apple',kind:'select',pageId:'p1',targetId:'apple',english:'Can you find the apple?',chinese:'找出苹果',hint:'Look for the red fruit.',expected:'apple'}]},
  profile:{name:'Mia',ageRange:'8–9',level:'starter'},preferences:{provider:'qwen',language:'bilingual',style:'gentle',voice:'female',soundEffects:false},status:'preflight',revision:0,connectionEpoch:0,stepIndex:0,elapsedSeconds:0,remainingSeconds:600,maxSeconds:600,outcomes:[],teacherObjectIds:[],feedback:null,endReason:null,startedAt:'2026-11-01T00:00:00Z',endedAt:null,reportStatus:'unavailable'
@@ -64,6 +64,26 @@ test('a topic classroom opened directly starts voice on a click without a separa
  check(screen.getByRole('button',{name:'暂停课堂'}));
 });
 
+test('the topic classroom drives the v5 teacher from playback and cancels the microphone gesture on interruption',async()=>{
+ const f=fixture();
+ const previous=dom.window.HTMLMediaElement.prototype.play;
+ dom.window.HTMLMediaElement.prototype.play=async()=>{};
+ try{
+  const {container}=render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={f.voiceFactory}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+  await waitFor(()=>assert.equal(f.starts,1));
+  const stage=()=>container.querySelector('.tk-clay-stage');
+  assert.equal(stage()?.getAttribute('data-pose'),'listen');
+  act(()=>f.level('teacher',.08));
+  await waitFor(()=>assert.equal(stage()?.getAttribute('data-pose'),'wide'));
+  act(()=>f.level('teacher',0));
+  await waitFor(()=>assert.match(stage()?.querySelector('video')?.getAttribute('src')??'',/clay-v5\/handoff\.mp4$/),{timeout:2200});
+  act(()=>f.level('child',.1));
+  assert.equal(stage()?.getAttribute('data-pose'),'listen');
+  assert.equal(stage()?.querySelector('video'),null);
+ }finally{dom.window.HTMLMediaElement.prototype.play=previous;}
+});
+
 test('GPT topic lessons require negotiated camera requests before sharing any frame',async()=>{
  const f=fixture({...snapshot,preferences:{...snapshot.preferences,provider:'openai'}});
  let required=false;
@@ -91,6 +111,7 @@ test('topic retry waits for the prior connection to release after cancel',async(
 });
 
 test('a topic route with prepared audio connects on arrival without another learner click',async()=>{
+ Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>({state:'granted'})}});
  const f=fixture();
  const offered:string[]=[];
  const hasPreparedVoice=(id:string)=>{offered.push(id);return offered.length===1;};
@@ -98,6 +119,29 @@ test('a topic route with prepared audio connects on arrival without another lear
  await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(offered[0],snapshot.id);
  check(screen.getByRole('button',{name:'暂停课堂'}));
+});
+
+test('granted microphone skips setup even without handoff when camera was denied',async()=>{
+ Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async({name}:{name:string})=>({state:name==='camera'?'denied':'granted'})}});
+ const state={...readingSnapshot(),course:ROBOT_READING_COURSE},f=fixture(state);
+ render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={f.voiceFactory}/>);
+ await waitFor(()=>assert.equal(f.starts,1));
+ assert(!screen.queryByRole('heading',{name:'课堂设备'}));assert(!screen.queryByRole('link',{name:/原文/}));
+ const course=state.course;
+ const pageNumber=()=>screen.getByLabelText(/教材第/).textContent;
+ assert.equal(pageNumber(),`1 / ${course.pages.length}`);
+ const index=course.steps.findIndex(step=>step.pageId===course.pages[1].id);
+ f.emit({...state,status:'active',revision:2,stepIndex:index});
+ await waitFor(()=>assert.equal(pageNumber(),`2 / ${course.pages.length}`));
+});
+
+test('first camera choice can be skipped while keeping the camera off',async()=>{
+ Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async({name}:{name:string})=>({state:name==='camera'?'prompt':'granted'})}});
+ const f=fixture();
+ render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={f.voiceFactory}/>);
+ await screen.findByRole('heading',{name:'课堂设备'});
+ assert.equal(f.starts,0);fireEvent.click(screen.getByRole('button',{name:'开始上课'}));
+ await waitFor(()=>assert.equal(f.starts,1));check(screen.getByRole('button',{name:'开启摄像头'}));
 });
 
 test('formal lessons select direct media for frozen GPT and measure the peer route',async()=>{
@@ -122,8 +166,12 @@ test('topic classroom keeps teacher circles and audio controls without learner p
  check(document.querySelector('.tk-real-annotation ellipse'));
  check(screen.getByRole('button',{name:'暂停课堂'}));
  check(screen.getByRole('button',{name:'关闭麦克风'}));
- const sound=screen.getByRole('button',{name:'开启课堂提示音'});fireEvent.click(sound);
- check(screen.getByRole('button',{name:'关闭课堂提示音'}));assert.equal(f.muted.length,0);
+ assert.equal(screen.queryByRole('button',{name:/提示音|音效/}),null);
+ assert.equal(screen.queryByText('摄像头未开启'),null);
+ check(screen.getByRole('button',{name:'开启摄像头'}));
+ const badge=screen.getByRole('img',{name:/老师连接质量/});
+ assert.equal(badge.children.length,4);
+ assert.equal(badge.querySelectorAll('[data-lit=true]').length,0);
  assert.equal(f.points.length,0);assert.equal(f.interactions.length,0);
 });
 
@@ -143,7 +191,7 @@ test('topic classroom shows actual microphone level and keeps the bars idle whil
  assert.deepEqual(heights(),[5,5,5,5]);
 });
 
-test('topic classroom saves the session and opens the teacher letter with practice',async()=>{
+test('topic classroom saves once and the envelope opens a recorded exchange',async()=>{
  const step={...snapshot.course.steps[0],hint:'You can say: I see an apple.'};
  const f=fixture({...snapshot,course:{...snapshot.course,steps:[step]}});
  const readClassroom=globalThis.fetch;
@@ -151,7 +199,7 @@ test('topic classroom saves the session and opens the teacher letter with practi
  globalThis.fetch=async(input,init)=>{
   if(String(input).endsWith('/topic-letter')){
    letterReads++;
-   return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[]});
+   return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[],practice:[{original:'It need water.',reference:'It needs water.'}],exchange:{child:'Maybe a sample.',teacher:'What would you collect?'}});
   }
   return readClassroom(input,init);
  };
@@ -159,15 +207,16 @@ test('topic classroom saves the session and opens the teacher letter with practi
  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(letterReads,0);
  fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));assert(!screen.queryByRole('dialog',{name:'结束确认'}));
- const letter=await screen.findByRole('article',{name:'Teeko 的课后信'});
- await screen.findByText('I see an apple.');
+ fireEvent.click(await screen.findByRole('button',{name:'拆开课后信'}));
+ const letter=await screen.findByRole('article',{name:'给Mia'});
+ await screen.findByText('It needs water.');assert(screen.getByText('It need water.'));assert(!screen.queryByText('What would you collect?'));
  assert.equal(letterReads,1);
  assert.match(letter.textContent??'',/Mia/);
  assert.match(letter.textContent??'',/Teeko 老师/);
  assert(!screen.queryByRole('heading',{name:'值得再练的表达'}));
  assert(!screen.queryByText('这次看过的内容'));
- assert.equal(screen.getByRole('link',{name:/查看我的学习记录/}).getAttribute('href'),'/topics/me');
- assert.equal(screen.getByRole('link',{name:/再选一个感兴趣的主题/}).getAttribute('href'),'/topics');
+ assert.deepEqual(screen.getAllByRole('link',{name:'学习记录'}).map(link=>link.getAttribute('href')),['/topics/me','/topics/me']);
+ assert.equal(screen.getByRole('link',{name:/再选一个主题/}).getAttribute('href'),'/topics');
  assert(!f.calls.some(call=>call.path.includes('/notes?')));
 });
 
@@ -176,16 +225,18 @@ test('topic recap waits for its own evidence and can retry a failed read',async(
  let respond!: (response:Response)=>void;
  const pending=new Promise<Response>(resolve=>{respond=resolve;});
  let reads=0;
- globalThis.fetch=async()=>{
+ globalThis.fetch=async(input)=>{
+  if(String(input).endsWith('/auth/state'))return Response.json({ok:true,user:null,flow:null});
   reads++;
   if(reads===1)return pending;
   return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[]});
  };
  render(<TopicRecap state={{...snapshot,course:{...snapshot.course,steps:[step]},status:'ended',elapsedSeconds:50}}/>);
- check(screen.getByRole('status').textContent?.includes('写信'));
+ fireEvent.click(screen.getByRole('button',{name:'拆开课后信'}));
+ await screen.findByText('正在打开课后信…');
  await act(async()=>respond(Response.json({ok:true,classroomId:'10000000-0000-4000-8000-000000000002',courseVersion:'picnic:1',turns:[]})));
  fireEvent.click(await screen.findByRole('button',{name:'重新读取'}));
- await screen.findByText('I see an apple.');
+ await screen.findByText('这次记录里没有找到需要重点再练的句子。');
  assert.equal(reads,2);
  assert(!screen.queryByRole('button',{name:'重新读取'}));
 });
@@ -236,7 +287,7 @@ test('a topic closing during RTC negotiation saves the actual claimed epoch befo
  const f=fixture(snapshot,{holdConnect:true}),api=globalThis.fetch;let body:Record<string,unknown>|undefined;
  globalThis.fetch=async(input,init)=>{if(init?.keepalive)body=JSON.parse(String(init.body));return api(input,init);};
  render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={options=>{const voice=f.voiceFactory(options);return{...voice,async start(){await voice.start();options.onConnectionEpoch?.(7);}};}}/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await screen.findByText('正在连接老师…');
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await screen.findByText('正在连接课堂…');assert(document.querySelector('.tk-topic-arrival-face source[media="(prefers-reduced-motion: no-preference)"][srcset$="arrival.webp"]'));assert(document.querySelector('.tk-topic-arrival-face img[src$="closed.webp"]'));assert.equal(document.querySelector('.tk-topic-arrival-face video'),null);
  window.dispatchEvent(new dom.window.Event('pagehide'));assert.equal(body?.expectedConnectionEpoch,7);
 });
 
@@ -656,7 +707,7 @@ test('optional camera requests browser video permission only on click and surviv
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone}/>);
  await waitFor(()=>check(screen.getByRole('button',{name:'开启摄像头'})));assert.equal(calls,0);
  fireEvent.click(screen.getByRole('button',{name:'开启摄像头'}));
- await waitFor(()=>check(screen.getByLabelText('Mia的摄像头预览')));assert.equal(calls,1);assert.equal((screen.getByLabelText('Mia的摄像头预览') as HTMLVideoElement).srcObject,stream);
+ await waitFor(()=>check(screen.getByLabelText('Mia的摄像头预览')));assert.equal(calls,1);assert.equal(screen.queryByRole('button',{name:'本机人脸检测'}),null);check(document.querySelector('[hidden][data-face-state]'));assert.equal((screen.getByLabelText('Mia的摄像头预览') as HTMLVideoElement).srcObject,stream);
  await startCameraTestLesson();assert.equal(calls,1);assert.equal(stops,0);check(screen.getByRole('button',{name:'关闭摄像头'}));
  fireEvent.click(screen.getByRole('button',{name:'暂停课堂'}));await waitFor(()=>check(screen.getByRole('heading',{name:'已暂停'})));assert.equal(stops,1);
 });

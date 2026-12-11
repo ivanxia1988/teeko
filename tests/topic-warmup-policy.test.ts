@@ -30,3 +30,12 @@ test('all topic instructions contain common warmup and bounded presence rules ou
  assert.match(buildClassroomVoicePrompt(s,'gpt-live-1',null,state).initialCue,/warm.?up/i);
  assert.doesNotMatch(buildClassroomVoicePrompt(s,'gpt-live-1',null,state).initialCue,/highlight|circle/i);
 });
+
+test('whale greets first, follows the child, then introduces the picture',()=>{
+ const base=snapshot(),s={...base,course:{...base.course,topic:{category:'science' as const,difficulty:'starter' as const},id:'whale-snot-drones',version:'4'}},state=readTeachingState({},'starter');
+ const p=buildClassroomVoicePrompt(s,'gpt-live-1',null,state);
+ assert.equal(policy.topicWarmupRemaining(s,state),2);assert.match(p.initialCue,/say hello.*stop and listen/i);assert.doesNotMatch(p.initialCue,/What’s in the spray/);
+ assert.match(buildClassroomVoicePrompt(s,'gpt-live-1',null,{...state,topicWarmupReplies:1}).initialCue,/without another greeting/);
+ assert.match(buildClassroomVoicePrompt(s,'gpt-live-1',null,{...state,topicWarmupReplies:2}).initialCue,/What’s in the spray/);
+ assert.equal(policy.topicWarmupRemaining({...s,course:{...s.course,version:'3'}},state),2);
+});

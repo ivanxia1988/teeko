@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620">
+  <title>What is a sample</title>
+  <desc>A shallow dish shows what a sample looks like. A simple DNA icon sits beside the word DNA. Short English sentences explain both words.</desc>
+  <rect width="900" height="620" rx="28" fill="#fdf5e7"/>
+  <text x="48" y="76" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="42" font-weight="bold">What is a sample?</text>
+  <rect x="48" y="108" width="390" height="292" rx="26" fill="#e8f2f4"/>
+  <rect x="462" y="108" width="390" height="292" rx="26" fill="#e8f2f4"/>
+  <g transform="translate(243 220)">
+    <path d="M-62 18 Q-58 52 0 52 Q58 52 62 18Z" fill="#c3e0e9" stroke="#334c60" stroke-width="4"/>
+    <ellipse cy="18" rx="62" ry="15" fill="#f8fcfe" stroke="#334c60" stroke-width="4"/>
+    <path d="M0 -18 Q-10 -2 -10 6 Q-10 20 0 20 Q10 20 10 6 Q10 -2 0 -18Z" fill="#5aa3c9"/>
+    <circle cx="-28" cy="6" r="5" fill="#5aa3c9"/>
+    <circle cx="26" cy="0" r="4" fill="#5aa3c9"/>
+  </g>
+  <text x="243" y="360" fill="#b34a1e" font-family="Helvetica, Arial, sans-serif" font-size="48" font-weight="bold" text-anchor="middle">sample</text>
+  <g transform="translate(657 210)" fill="none" stroke-width="6" stroke-linecap="round">
+    <path d="M-22 -68 C-48 -46 -48 -22 -22 0 C4 22 4 46 -22 68" stroke="#5aa3c9"/>
+    <path d="M22 -68 C48 -46 48 -22 22 0 C-4 22 -4 46 22 68" stroke="#ed8745"/>
+  </g>
+  <g stroke="#334c60" stroke-width="4" stroke-linecap="round">
+    <line x1="628" y1="168" x2="686" y2="168"/>
+    <line x1="618" y1="196" x2="696" y2="196"/>
+    <line x1="628" y1="224" x2="686" y2="224"/>
+    <line x1="618" y1="252" x2="696" y2="252"/>
+    <circle cx="628" cy="168" r="5" fill="#5aa3c9" stroke="#334c60" stroke-width="2"/>
+    <circle cx="686" cy="168" r="5" fill="#ed8745" stroke="#334c60" stroke-width="2"/>
+    <circle cx="618" cy="196" r="5" fill="#ed8745" stroke="#334c60" stroke-width="2"/>
+    <circle cx="696" cy="196" r="5" fill="#5aa3c9" stroke="#334c60" stroke-width="2"/>
+    <circle cx="628" cy="224" r="5" fill="#5aa3c9" stroke="#334c60" stroke-width="2"/>
+    <circle cx="686" cy="224" r="5" fill="#ed8745" stroke="#334c60" stroke-width="2"/>
+    <circle cx="618" cy="252" r="5" fill="#ed8745" stroke="#334c60" stroke-width="2"/>
+    <circle cx="696" cy="252" r="5" fill="#5aa3c9" stroke="#334c60" stroke-width="2"/>
+  </g>
+  <text x="657" y="360" fill="#b34a1e" font-family="Helvetica, Arial, sans-serif" font-size="48" font-weight="bold" text-anchor="middle">DNA</text>
+  <g fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="26">
+    <text x="48" y="448">A sample is a small amount to study.</text>
+    <text x="48" y="492">This sample held whale DNA.</text>
+    <text x="48" y="536">DNA can tell scientists about the whale.</text>
+  </g>
+</svg>

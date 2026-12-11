@@ -10,6 +10,8 @@ export type TopicLetterTurn=z.infer<typeof topicLetterTurnSchema>;
 export const topicLetterEvidenceSchema=z.object({
  classroomId:z.string().uuid(),
  courseVersion:z.string().min(1).max(128),
+ exchange:z.object({child:z.string().min(1).max(120),teacher:z.string().min(1).max(220)}).strict().optional(),
+ practice:z.array(z.object({original:z.string().min(1).max(180),reference:z.string().min(1).max(180)}).strict()).max(3).optional(),
  turns:z.array(topicLetterTurnSchema).max(6),
 }).strict();
 export type TopicLetterEvidence=z.infer<typeof topicLetterEvidenceSchema>;

@@ -106,3 +106,15 @@ test('HTTP-first Next upgrade installation cannot close the separate application
     await new Promise<void>(resolve => vendor.close(() => resolve())); await new Promise<void>(resolve => vendorHttp.close(() => resolve()));
   }
 });
+
+test('topic-only entry routes old bookmarks and login into the same product without redirecting API or canonical pages', async()=>{
+ const instance=await startNodeClassroomServer({topicEntryOnly:true,port:0,hostname:'127.0.0.1',origin:'http://localhost:8080',app:{async prepare(){},async close(){},getRequestHandler(){return (_:unknown,res:{end(text:string):void})=>res.end('next');}},open:async()=>{throw Error('unexpected media');}});
+ try{
+  const address=instance.server.address();assert(address&&typeof address!=='string');
+  const base='http://127.0.0.1:'+address.port,id='387de97b-92e8-4648-a1ff-3c9a29c0d489';
+  for(const [path,target] of [['/','/topics'],['/courses','/topics'],['/onboarding','/topics'],['/login','/topics/login'],['/login?intent=recover','/topics/login?intent=recover'],['/classroom/'+id,'/topics/classroom/'+id]]){
+   const res=await fetch(base+path,{redirect:'manual'});assert.equal(res.status,307,path);assert.equal(res.headers.get('location'),target);
+  }
+  for(const path of ['/topics','/topics/login','/topics/classroom/'+id,'/api/v1/topics','/admin'])assert.equal(await (await fetch(base+path)).text(),'next');
+ }finally{await instance.close();}
+});

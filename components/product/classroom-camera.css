@@ -13,7 +13,3 @@
 .tk-vision-message{position:absolute;top:43px;left:8px;right:8px;z-index:3;padding:6px 8px;border-radius:6px;background:#fff8eeeb;color:#734f2c;font-size:10px;line-height:1.5}
 
 .tk-camera-preview.without-controls{padding:16px 12px}.tk-product .tk-real-device-controls>.tk-camera-toggle{min-width:44px;white-space:normal}.tk-camera-preview.without-controls .tk-camera-actions{bottom:8px}.tk-vision-message{top:8px}
-
-.tk-product .tk-face-presence{position:absolute;bottom:8px;left:8px;z-index:3;display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:4px 8px;border:1px solid #ffffff70;border-radius:6px;background:#172535d9;color:#fff;font-size:11px;line-height:1.2;white-space:nowrap}
-.tk-camera-preview:not(.without-controls)>.tk-face-presence{bottom:auto;top:8px}
-.tk-product .tk-face-presence:focus-visible{outline:3px solid #80e3d7;outline-offset:2px}

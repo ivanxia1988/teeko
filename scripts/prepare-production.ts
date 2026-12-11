@@ -1,5 +1,7 @@
 import {pathToFileURL} from 'node:url';
 import {Pool} from 'pg';
+import {CoursePublishingService} from '../lib/server/course-publishing';
+import {publishWhaleLesson} from './publish-whale-lesson';
 import {migrateAccounts} from './migrate-accounts.mjs';
 import {initializeTeacherAgents} from '../lib/server/admin-service';
 import {AdminAuthService} from '../lib/server/admin-auth';
@@ -22,6 +24,10 @@ export async function prepareProduction(environment:Record<string,string|undefin
   }
   const credentials=new ModelCredentialsService(pool,{secret:environment.AUTH_SECRET,environment:name=>environment[name]});
   const importedModels=await credentials.importDefaults(accountId);
+  if(environment.RAILWAY_SERVICE_NAME==='aitutor' && environment.RAILWAY_ENVIRONMENT_NAME==='production'){
+   const courseState=await publishWhaleLesson(new CoursePublishingService(pool));
+   console.log('Whale lesson release:',courseState);
+  }
   return{initializedAdmin,importedModels};
  }finally{await pool.end();}
 }

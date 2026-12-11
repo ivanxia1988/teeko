@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620">
+  <title>Family, friends, or both</title>
+  <desc>Three whales swim together. The page asks if whales that search for food together are family, friends, or both, and recaps the drone sample.</desc>
+  <rect width="900" height="620" rx="28" fill="#fdf5e7"/>
+  <text x="48" y="72" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="38" font-weight="bold">Family, friends, or both?</text>
+  <rect x="48" y="100" width="804" height="226" rx="26" fill="#e8f2f4"/>
+  <rect x="70" y="248" width="760" height="54" rx="16" fill="#5aa3c9"/>
+  <path d="M500 248 C535 248 552 224 600 214 C650 202 690 214 730 236 C745 244 755 242 785 248 Z" fill="#2f4658"/>
+  <path d="M680 220 L702 200 L716 228 Z" fill="#2f4658"/>
+  <path d="M755 240 L790 226 L800 242 L770 248 Z" fill="#2f4658"/>
+  <ellipse cx="555" cy="226" rx="4" ry="3" fill="#1b2a38"/>
+  <path d="M320 248 C355 248 372 222 420 210 C470 196 510 208 550 230 C570 242 588 238 615 248 Z" fill="#4b657a"/>
+  <path d="M528 218 L550 198 L564 228 Z" fill="#4b657a"/>
+  <ellipse cx="370" cy="226" rx="5" ry="3" fill="#1b2a38"/>
+  <path d="M140 248 C175 248 195 215 250 198 C305 180 345 190 390 218 C415 232 435 228 455 248 Z" fill="#3d556b"/>
+  <path d="M358 210 L380 188 L398 222 Z" fill="#3d556b"/>
+  <ellipse cx="190" cy="220" rx="5" ry="3" fill="#1b2a38"/>
+  <path d="M90 270 q25 -10 50 0 t50 0 M240 284 q25 -10 50 0 t50 0 M620 276 q25 -10 50 0 t50 0 M760 288 q20 -8 40 0" fill="none" stroke="#b8dcef" stroke-width="3" stroke-linecap="round"/>
+  <text x="48" y="372" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="26">Whales search for food together.</text>
+  <text x="48" y="416" fill="#b34a1e" font-family="Helvetica, Arial, sans-serif" font-size="28" font-weight="bold">Do you think they are family, friends, or both?</text>
+  <text x="48" y="454" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="24">Scientists are still studying this question.</text>
+  <rect x="48" y="500" width="804" height="72" rx="18" fill="#e8f2f4"/>
+  <text x="72" y="544" fill="#2b3542" font-family="Helvetica, Arial, sans-serif" font-size="24" font-weight="bold">A drone collected a DNA sample from whale spray.</text>
+</svg>

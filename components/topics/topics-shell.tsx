@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, BookOpen, RotateCcw, UserRound } from 'lucide-react';
+import { StudyAccount } from './study-account';
+import type { ChildAvatarId } from '../../lib/child-avatar';
+import { ArrowRight, BookOpen, RotateCcw } from 'lucide-react';
 import { accountRequest, accountState, errorMessage } from '../product/account-request';
 
-export type TopicUser = { id: string; email: string; profileComplete: boolean };
+export type TopicUser = { id: string; email: string; profileComplete: boolean; avatarId?: ChildAvatarId };
 export const navigateTopic = (path: string) => { window.location.assign(path); };
 export const topicLoginPath = (next: string) => `/topics/login?next=${encodeURIComponent(next)}`;
 
@@ -21,14 +23,15 @@ export function useTopicAccount() {
     });
     return () => controller.abort();
   }, [attempt]);
-  return { user, loading, error, retry: () => { setLoading(true); setError(''); setAttempt(value => value + 1); } };
+  function savedAvatar(avatarId?: ChildAvatarId) { setUser(previous=>previous ? {...previous, avatarId} : previous); }
+  return { user, loading, error, savedAvatar, retry: () => { setLoading(true); setError(''); setAttempt(value => value + 1); } };
 }
 
-export function TopicsHeader({ active, user, loading = false }: { active?: 'home' | 'me'; user?: TopicUser | null; loading?: boolean }) {
+export function TopicsHeader({ active, user, loading = false, onAvatarSaved, navigate=navigateTopic }: { onAvatarSaved?:(id?:ChildAvatarId)=>void; navigate?:(path:string)=>void; active?: 'home' | 'me'; user?: TopicUser | null; loading?: boolean }) {
   return <header className="tk-topic-header">
     <Link className="tk-topic-logo" href="/topics" aria-label="Teeko 主题首页"><img src="/prototype-assets/teeko-head-icon.svg" alt=""/><span>Tee<b>ko</b></span></Link>
-    <nav aria-label="主题学习导航"><Link href="/topics" aria-current={active === 'home' ? 'page' : undefined}>找个主题</Link><Link href="/topics/me" aria-current={active === 'me' ? 'page' : undefined}>我的学习</Link></nav>
-    {loading ? <span className="tk-topic-account-state" role="status">连接账号…</span> : user ? <Link href="/topics/me" className="tk-topic-avatar" aria-label="个人中心"><UserRound size={18}/></Link> : <Link href="/topics/login" className="tk-topic-button is-small is-outline">登录 / 注册</Link>}
+    <nav aria-label="主题学习导航"><Link href="/topics" aria-current={active === 'home' ? 'page' : undefined}>找个主题</Link><Link href="/topics/me" aria-current={active === 'me' ? 'page' : undefined}>学习记录</Link></nav>
+    {loading ? <span className="tk-topic-account-state" role="status">连接账号…</span> : user ? <StudyAccount key={user.id} user={user} onSaved={value=>onAvatarSaved?.(value.avatarId)} navigate={navigate}/> : <Link href="/topics/login" className="tk-topic-button is-small is-outline">登录 / 注册</Link>}
   </header>;
 }
 

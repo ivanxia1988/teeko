@@ -12,3 +12,9 @@
 
 .pl-scroll h2[id]:focus-visible{outline:2px solid var(--tk-focus-ring);outline-offset:5px;border-radius:3px}
 @media(max-width:760px){.tk-prototype:has(.pl-scroll){position:fixed;height:100dvh;overflow:hidden}.tk-prototype:has(.pl-scroll) .tp-review-workspace{min-height:0}.tp-app-frame:has(.pl-scroll){min-height:0;container-type:size}}
+
+.tk-product-landing .pl-scroll,.tk-product-landing .pl-nav{background:#fcfaf6}
+.tk-product-landing .pl-hero-copy h1{letter-spacing:-.05em;line-height:1.16}
+.tk-product-landing .pl-hero-copy .pl-button,.tk-product-landing .pl-login{border-radius:28px}
+.tk-product-landing .pl-hero-copy .pl-button{background:#30382e;color:white;text-decoration:none}
+.tk-product-landing .pl-preview{border-radius:18px}

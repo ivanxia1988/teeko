@@ -18,7 +18,7 @@ const secret='synthetic-grok-protection-secret-at-least-32-bytes';
 const environment={OPENAI_API_KEY:'synthetic-environment-openai',DASHSCOPE_API_KEY:'synthetic-environment-qwen',DASHSCOPE_WORKSPACE_ID:'fixture-workspace',DASHSCOPE_REGION:'cn-beijing',XAI_API_KEY:'synthetic-environment-grok'};
 const grok=DEFAULT_TEACHER_MODELS.find(entry=>entry.input.provider==='grok'&&entry.input.purpose==='realtime')!;
 const openai=DEFAULT_TEACHER_MODELS.find(entry=>entry.input.provider==='openai'&&entry.input.purpose==='realtime')!;
-const migrations=['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0004_admin_auth.sql','0005_model_credentials.sql','0006_classroom_journal.sql','0007_classroom_notes.sql','0008_grok_credentials.sql'];
+const migrations=['0001_accounts.sql','0010_child_avatar.sql','0002_classrooms.sql','0003_teacher_agents.sql','0004_admin_auth.sql','0005_model_credentials.sql','0006_classroom_journal.sql','0007_classroom_notes.sql','0008_grok_credentials.sql'];
 async function fixture(t:TestContext){
  const administrator=new Pool({connectionString:database}),schema=`grok_config_test_${randomUUID().replaceAll('-','')}`;
  const pool=new Pool({connectionString:database,options:`-c search_path=${schema},public`,max:4});

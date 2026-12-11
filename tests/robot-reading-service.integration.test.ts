@@ -24,7 +24,7 @@ async function fixture(t:TestContext,assess?:TeacherAssessment,limits:{maxSecond
  const admin=new Pool({connectionString:database}),schema=`robot_reading_test_${randomUUID().replaceAll('-','')}`;
  await admin.query(`CREATE SCHEMA ${schema}`);const pool=new Pool({connectionString:database,options:`-c search_path=${schema},public`,max:8});
  t.after(async()=>{await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
- for(const name of ['0001_accounts.sql','0002_classrooms.sql','0003_teacher_agents.sql','0006_classroom_journal.sql','0007_classroom_notes.sql'])await pool.query(await readFile(new URL(`../db/migrations/${name}`,import.meta.url),'utf8'));
+ for(const name of ['0001_accounts.sql','0010_child_avatar.sql','0002_classrooms.sql','0003_teacher_agents.sql','0006_classroom_journal.sql','0007_classroom_notes.sql'])await pool.query(await readFile(new URL(`../db/migrations/${name}`,import.meta.url),'utf8'));
  await publishTrialCourses(pool);await pool.query('INSERT INTO teeko_courses(id,version,manifest,checksum) VALUES($1,$2,$3,$4)',[published.id,published.version,JSON.stringify(published),'synthetic-reading-fixture']);
  const owner=randomUUID();await pool.query("INSERT INTO teeko_accounts(id,email,password_hash,consent_version,consented_at,created_at)VALUES($1,$2,'synthetic','v1',now(),now())",[owner,`${owner}@example.test`]);
  await pool.query("INSERT INTO teeko_profiles(account_id,name,age_range,level,updated_at)VALUES($1,'Synthetic','12–13','sentences',now())",[owner]);

@@ -2,6 +2,20 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { attachClassroomSockets } from '../lib/server/classroom-sockets.ts';
 
+// Route old browser bookmarks before Next can render or start the legacy classroom.
+function topicDestination(target) {
+  if (!target || !target.startsWith('/') || target.startsWith('//')) return;
+  const [pathname, query] = target.split('?', 2);
+  const path = pathname.replace(/\/$/, '') || '/';
+  if (['/', '/courses', '/onboarding', '/legacy-classroom'].includes(path)) return '/topics';
+  if (path === '/login') {
+    const intent = new URLSearchParams(query).get('intent');
+    return intent === 'recover' || intent === 'register' ? '/topics/login?intent=' + intent : '/topics/login';
+  }
+  const match = /^\/classroom\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(path);
+  if (match) return '/topics/classroom/' + match[1];
+}
+
 /** Next owns HTTP; the classroom adapter alone owns authenticated application upgrades. */
 export async function startNodeClassroomServer(options = {}) {
   const origin = options.origin ?? process.env.APP_ORIGIN;
@@ -9,6 +23,7 @@ export async function startNodeClassroomServer(options = {}) {
   const administratorOrigin = options.adminOrigin ?? process.env.ADMIN_ORIGIN;
   if (administratorOrigin && new URL(administratorOrigin).origin !== administratorOrigin) throw new Error('A valid ADMIN_ORIGIN origin is required.');
   const administratorHost = administratorOrigin ? new URL(administratorOrigin).host : undefined;
+  const topicEntryOnly = options.topicEntryOnly ?? (process.env.TEEKO_TOPIC_ENTRY_ONLY === '1');
   const port = options.port ?? Number(process.env.PORT || '8080');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid server port.');
   const hostname = options.hostname ?? '0.0.0.0';
@@ -22,6 +37,13 @@ export async function startNodeClassroomServer(options = {}) {
       catch { response.writeHead(400); response.end('Invalid request target.'); return; }
       if (pathname === '/') {
         response.writeHead(307, { Location: '/admin', 'Cache-Control': 'no-store' }); response.end(); return;
+      }
+    }
+    if (topicEntryOnly && (request.method === 'GET' || request.method === 'HEAD')) {
+      const destination = topicDestination(request.url);
+      if (destination) {
+        response.writeHead(307, { Location: destination, 'Cache-Control': 'no-store' });
+        response.end(); return;
       }
     }
     void Promise.resolve().then(() => handler(request, response)).catch(() => {

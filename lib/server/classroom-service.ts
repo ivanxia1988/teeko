@@ -27,7 +27,7 @@ import {TOPIC_CATALOG,isTopicCourse,isTopicCourseId,parseTopicHistoryQuery,encod
 import type {CoursePublishingService} from './course-publishing';
 import {mergePublishedTopicCards} from './topic-content';
 import {topicLetterEvidenceSchema,type TopicLetterEvidence} from '../topic-letter-evidence';
-import {selectTopicLetterTurns,type TopicLetterEvidenceRow} from './topic-letter-evidence';
+import {selectTopicLetterTurns,selectLetterExchange,selectPracticeSentences,type LetterLine,type TopicLetterEvidenceRow} from './topic-letter-evidence';
 
 export class ClassroomError extends Error {
   constructor(public code:string,message:string,public status=409){super(message);}
@@ -216,7 +216,7 @@ export class ClassroomService {
   async create(accountId:string,courseId:string,preferences?:ClassroomPreferences){return this.tx(accountId,async db=>{
     const unfinished=await db.query("SELECT * FROM teeko_classrooms WHERE account_id=$1 AND status<>'ended' FOR UPDATE",[accountId]);
     for(const row of unfinished.rows){await this.settle(db,row);await this.save(db,row);if(row.status!=='ended') fail('CLASSROOM_EXISTS','你还有一节未结束的课堂，请先继续或结束它。');}
-    const profile=(await db.query('SELECT name,age_range,level FROM teeko_profiles WHERE account_id=$1',[accountId])).rows[0];
+    const profile=(await db.query('SELECT name,age_range,level,avatar_id FROM teeko_profiles WHERE account_id=$1',[accountId])).rows[0];
     if(!profile)fail('PROFILE_REQUIRED','请先填写孩子档案。');
     const liveVersion=await this.coursePublication?.getPublishedVersion(courseId,db);
     const visibleVersion=liveVersion??this.bundledVersions?.get(courseId);
@@ -231,7 +231,7 @@ export class ClassroomService {
     const id=randomUUID(),max=Math.min(sessionMax,remaining),prefs:ClassroomPreferences=preferences??saved??{...DEFAULT_CLASSROOM_PREFERENCES};
     const teacher=await resolvePublishedTeacher(db);
     if(teacher&&!teacher.routes[prefs.provider])fail('VOICE_UNAVAILABLE','当前教师未启用所选服务，请选择可用的服务。',503);
-    await db.query(`INSERT INTO teeko_classrooms(id,account_id,course_id,course_version,profile,preferences,status,max_ms,limit_reason,started_at,day_key,teacher_config) VALUES($1,$2,$3,$4,$5,$6,'preflight',$7,$8,$9,$10,$11)`,[id,accountId,courseId,selected.version,JSON.stringify({name:profile.name,ageRange:profile.age_range,level:profile.level}),JSON.stringify(prefs),max,max<sessionMax?'daily_limit':'time_limit',this.now(),day(this.now()),teacher?JSON.stringify(teacher):null]);
+    await db.query(`INSERT INTO teeko_classrooms(id,account_id,course_id,course_version,profile,preferences,status,max_ms,limit_reason,started_at,day_key,teacher_config) VALUES($1,$2,$3,$4,$5,$6,'preflight',$7,$8,$9,$10,$11)`,[id,accountId,courseId,selected.version,JSON.stringify({name:profile.name,ageRange:profile.age_range,level:profile.level,...(profile.avatar_id?{avatarId:profile.avatar_id}:{})}),JSON.stringify(prefs),max,max<sessionMax?'daily_limit':'time_limit',this.now(),day(this.now()),teacher?JSON.stringify(teacher):null]);
     await db.query('INSERT INTO teeko_classroom_note_state(classroom_id,captured_from_start) VALUES($1,true)',[id]);
     const previous=(await db.query('SELECT step_index,helped_steps,end_reason FROM teeko_classrooms WHERE account_id=$1 AND course_id=$2 AND course_version=$3 AND id<>$4 ORDER BY recorded_at DESC LIMIT 1',[accountId,courseId,selected.version,id])).rows[0];
     if(!isTopicCourse(selected.manifest)&&previous&&previous.end_reason!=='content_completed')await db.query('UPDATE teeko_classrooms SET step_index=$2,helped_steps=$3 WHERE id=$1',[id,previous.step_index,JSON.stringify(previous.helped_steps)]);
@@ -283,7 +283,18 @@ export class ClassroomService {
       window,
     )).rows;
     const course=session.manifest;
-    return topicLetterEvidenceSchema.parse({classroomId:id,courseVersion:course.id+':'+course.version,turns:selectTopicLetterTurns(course,recent)});
+    const dialogue=await this.pool.query<LetterLine>(
+      "SELECT step_index,text,actor,connection_epoch,created_at,details->>'state' AS state,details->>'source' AS source FROM teeko_classroom_journal WHERE classroom_id=$1 AND kind='utterance' AND actor IN ('child','teacher') AND name IN ('transcript','teacher_speech') AND status='recorded' AND text IS NOT NULL AND created_at BETWEEN $2 AND $3 ORDER BY id DESC LIMIT 48",window);
+    const retries=await this.pool.query<{original:string;reference:string}>(`SELECT r.card #>> '{original,text}' AS original,r.card #>> '{reference,text}' AS reference
+      FROM teeko_classroom_note_records r JOIN teeko_teaching_decisions d USING(classroom_id,connection_epoch,item_id)
+      WHERE r.classroom_id=$1 AND d.created_at BETWEEN $2 AND $3 AND d.decision->>'decision'='retry'
+        AND d.decision->>'confidence'='high' AND d.decision->>'nextAction'='model'
+        AND r.card #>> '{original,source}'='speech' AND r.card #>> '{original,excerpt}'='false'
+        AND r.card #>> '{reference,text}'=d.decision->>'suggestedResponse' AND r.card #>> '{original,text}' IS NOT NULL
+      ORDER BY r.saved_at DESC,r.connection_epoch DESC,r.item_id DESC LIMIT 96`,window);
+    const practice=selectPracticeSentences(retries.rows);
+    const exchange=selectLetterExchange(course,dialogue.rows);
+    return topicLetterEvidenceSchema.parse({classroomId:id,courseVersion:course.id+':'+course.version,turns:selectTopicLetterTurns(course,recent),...(exchange?{exchange}:{}),...(practice.length?{practice}:{})});
   }
   async get(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);await this.settle(db,row);await this.save(db,row);return this.snapshot(db,row);});}
   async teacherRuntime(accountId:string,id:string){return this.tx(accountId,async db=>{const row=await this.row(db,accountId,id);return{revision:row.revision,config:row.teacher_config??null,state:readTeachingState(row.teaching_state,row.profile.level)};});}
