@@ -41,11 +41,28 @@ test('one lost observation on an established camera discards its reference and w
  assert.deepEqual(f.observations,['A book.']);
  await f.next(null,1000);assert.equal(f.calls,2,'Do not replay the old frame or retry early');
  await f.next(null,2000);assert.equal(f.states.at(-1)?.status,'sharing');
- await f.next('vision_result_rejected');assert.equal(f.states.at(-1)?.status,'starting');
+ await f.next('vision_timeout');assert.equal(f.states.at(-1)?.status,'starting');
  await f.next('vision_transport');assert.equal(f.states.at(-1)?.errorCode,'vision_transport');
  assert.equal(f.states.at(-1)?.status,'error');assert.equal(f.session.sharing,false);
  await f.next();assert.equal(f.calls,5);
  await f.restart();await f.next();assert.equal(f.states.at(-1)?.status,'sharing');
+});
+
+test('camera observation filtering is silent across initial, repeated and established frames',async t=>{
+ const f=cameraObserverFixture();t.after(()=>f.session.close());await f.start();
+ const before=f.states.slice();
+ for(const code of ['vision_result_rejected','vision_result_invalid','vision_result_rejected'] as const){
+  await f.next(code);
+  assert.equal(f.session.sharing,true);assert.deepEqual(f.states,before);assert.deepEqual(f.observations,[]);
+ }
+ await f.next(null,1000);assert.equal(f.calls,3);
+ await f.next(null,2000);assert.deepEqual(f.observations,['A book.']);
+ const established=f.states.slice(),invalidations=f.invalidations;
+ await f.next('vision_result_rejected');await f.next('vision_result_rejected');
+ assert.deepEqual(f.states,established);assert.deepEqual(f.observations,['A book.']);
+ assert.equal(f.invalidations,invalidations+1,'Revoke the previous reference just once.');
+ await f.next();assert.deepEqual(f.observations,['A book.','A book.']);
+ await f.stop();await f.next();assert.equal(f.calls,7);assert.equal(f.session.sharing,false);
 });
 
 test('camera recovery still requires frame authorization and an enabled generation',async t=>{

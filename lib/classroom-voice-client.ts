@@ -99,6 +99,7 @@ export class ClassroomVoiceClient {
   private visionGeneration=0;
   private visionActive=false;
   private visionSequence=0;
+  private visionStartAcknowledged=false;
   private frames:ClassroomCameraFrameOwner|null=null;
   private visionStartup:ReturnType<typeof setTimeout>|null=null;
   private diagnosticSpan:string|null=null;
@@ -268,6 +269,7 @@ export class ClassroomVoiceClient {
     } else if(event.type==='vision.state'){
       if(!this.visionActive||event.generation!==this.visionGeneration||!['off','starting','sharing','error','unavailable'].includes(String(event.status)))return;
       const status=event.status as ClassroomVisionState['status'];
+      if(status==='starting')this.visionStartAcknowledged=true;
       if(status!=='starting'&&this.visionStartup){clearTimeout(this.visionStartup);this.visionStartup=null;}
       if(status==='off'||status==='error'||status==='unavailable'){this.frames?.stop();this.frames=null;this.visionActive=false;}
       this.publishVision(status,isClassroomVisionErrorCode(event.errorCode)?event.errorCode:undefined);
@@ -636,11 +638,15 @@ export class ClassroomVoiceClient {
   startVision(stream:MediaStream):boolean{
     if(this.options.provider==='grok'){this.visionGeneration++;this.publishVision('unavailable');return false;}
     if(!this.ready||this.stopped)return false;
-    this.stopVision();this.visionGeneration++;this.visionSequence=0;this.visionActive=true;
+    this.stopVision();this.visionGeneration++;this.visionSequence=0;this.visionStartAcknowledged=false;this.visionActive=true;
     if(!this.send({type:'vision.start',generation:this.visionGeneration})){this.visionActive=false;this.publishVision('error');return false;}
     this.publishVision('starting');const generation=this.visionGeneration;
     const failed=()=>{if(!this.visionActive||generation!==this.visionGeneration)return;this.stopVision();this.publishVision('error');};
-    this.visionStartup=setTimeout(failed,10000);
+    this.visionStartup=setTimeout(()=>{
+     this.visionStartup=null;
+     // The observer can discard every description even while the camera is streaming.
+     if(this.options.provider!=='openai'||!this.visionStartAcknowledged||!this.visionSequence)failed();
+    },10000);
     try{
      const frames=this.dependencies.frames?.()??new ClassroomCameraFrames();this.frames=frames;
      frames.start(stream,image=>{

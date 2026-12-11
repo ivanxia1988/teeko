@@ -34,7 +34,7 @@ const integer=(value:unknown):value is number=>Number.isSafeInteger(value)&&Numb
 const keys=(value:Record<string,unknown>,allowed:string[])=>Object.keys(value).length===allowed.length&&Object.keys(value).every(key=>allowed.includes(key));
 const OBSERVATION_TTL=8000;
 const recoverableFrameErrors:ReadonlySet<ClassroomVisionErrorCode>=new Set([
- 'vision_timeout','vision_transport','vision_rate_limited','vision_provider_unavailable','vision_result_invalid','vision_result_rejected',
+ 'vision_timeout','vision_transport','vision_rate_limited','vision_provider_unavailable',
 ]);
 export type ClassroomVisionReceipt={generation:number;receivedAtMs:number;expiresAtMs:number};
 
@@ -99,7 +99,7 @@ export class ClassroomVisionSession{
    }
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=OBSERVATION_TTL)return;
    if(!authorized){this.off('off',undefined,'vision_authorization');return;}
-   if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300){this.failure('vision_result_invalid');return;}
+   if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300)throw new ClassroomVisionError('vision_result_invalid');
    const first=this.firstObservation;this.firstObservation=false;this.waitingForFreshFrame=false;
    this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs:receivedAt+OBSERVATION_TTL});this.publish('sharing');
    if(this.expiry)clearTimeout(this.expiry);
@@ -107,6 +107,12 @@ export class ClassroomVisionSession{
   }).catch(error=>{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key)return;
    const code=classroomVisionErrorCode(error);
+   if(this.deps.source!=='board'&&(code==='vision_result_rejected'||code==='vision_result_invalid')){
+    // Discard only the observation. Capture and the normal sampling interval stay active.
+    if(this.expiry){clearTimeout(this.expiry);this.expiry=null;this.deps.invalidated?.();}
+    if(this.waitingForFreshFrame){this.waitingForFreshFrame=false;this.publish('starting');}
+    return;
+   }
    // Permit one new sampled camera frame after an established share loses an
    // observation. An expired or rejected description is never delivered or replayed.
    if(this.deps.source!=='board'&&!this.firstObservation&&!this.waitingForFreshFrame&&

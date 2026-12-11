@@ -4,6 +4,8 @@ Teeko 是一个面向 8–13 岁孩子的 AI 英语陪学工具。孩子选一�
 
 主题课结束后会显示一封 Teeko 的课后信，结合本节有记录的表达和教案给出简短反馈与复练句。孩子可以从「我的学习」打开同一节课重读。
 
+GPT 课堂开启摄像头后，浏览器按秒采样，后台相机视觉分析至少间隔 3 秒，同一时间最多处理一张。单帧描述未通过校验时，后台丢弃结果，浏览器继续采样。关闭摄像头会停止采样。
+
 ## 制作教材
 
 从[教材制作手册](courses/AUTHORING.md)开始。课程作者把教材包提交到 `courses/topics/<course-id>/<version>/`。PR 合并并随当前版本部署后，应用自动读取目录、课件和教案。可以参考[鲸鱼课发布包](courses/topics/whale-snot-drones/1/course.json)，或先在 `courses/drafts/` 试做[两页纸飞机样例](courses/drafts/paper-glider/1/course.json)。
