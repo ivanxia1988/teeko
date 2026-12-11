@@ -27,12 +27,7 @@ export class ClassroomCamera {
    const stream=await Promise.race([pending,cancellation]);
    if(!stream)return;
    if(this.disposed||epoch!==this.epoch){stream.getTracks().forEach(track=>track.stop());return;}
-   const tracks=stream.getVideoTracks();
-   if(!tracks.length){stream.getTracks().forEach(track=>track.stop());throw new Error('unavailable');}
-   const ended=()=>{if(epoch===this.epoch){this.stop();this.publish({status:'off',stream:null,message:'摄像头已关闭，可以继续语音上课。'});}};
-   tracks.forEach(track=>track.addEventListener('ended',ended));
-   this.detach=()=>tracks.forEach(track=>track.removeEventListener('ended',ended));
-   this.publish({status:'on',stream,message:''});
+   this.adopt(stream);
   }catch(error){
    if(this.disposed||epoch!==this.epoch)return;
    this.epoch++;
@@ -40,6 +35,23 @@ export class ClassroomCamera {
    const message=denied?'摄像头未获授权。可在浏览器的网站权限中允许后重试，也可以只用语音上课。':error instanceof Error&&error.message==='timeout'?'等待摄像头授权超时。确认浏览器权限后可重试。':'暂时无法使用摄像头，请检查设备和浏览器权限，也可以只用语音上课。';
    this.publish({status:denied?'denied':'error',stream:null,message});
   }finally{if(timer)clearTimeout(timer);if(this.cancel===cancel)this.cancel=null;}
+ }
+ // Move a learner-enabled camera across the client-side classroom navigation.
+ release(){
+  const stream=this.state.stream;
+  this.epoch++;this.cancel?.();this.cancel=null;this.detach?.();this.detach=null;
+  this.publish({status:'off',stream:null,message:''});
+  return stream;
+ }
+ adopt(stream:MediaStream){
+  if(this.disposed){stream.getTracks().forEach(track=>track.stop());return;}
+  this.stop();const epoch=this.epoch;
+   const tracks=stream.getVideoTracks();
+   if(!tracks.length || tracks.every(track=>track.readyState==='ended')){stream.getTracks().forEach(track=>track.stop());this.publish({status:'error',stream:null,message:'摄像头不可用，可以继续语音上课。'});return;}
+   const ended=()=>{if(epoch===this.epoch){this.stop();this.publish({status:'off',stream:null,message:'摄像头已关闭，可以继续语音上课。'});}};
+   tracks.forEach(track=>track.addEventListener('ended',ended));
+   this.detach=()=>tracks.forEach(track=>track.removeEventListener('ended',ended));
+   this.publish({status:'on',stream,message:''});
  }
  stop(){
   this.epoch++;this.cancel?.();this.cancel=null;this.detach?.();this.detach=null;

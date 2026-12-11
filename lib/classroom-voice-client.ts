@@ -27,7 +27,7 @@ type VoiceState = 'connecting' | 'connected' | 'closed' | 'error';
 export type ClassroomVoiceStart = { audioContext: AudioContext; stream: MediaStream };
 export function microphoneStartError(failure: unknown): Error {
   if (failure instanceof Error) {
-    if (failure.name === 'NotAllowedError' || failure.name === 'SecurityError') return new Error('请允许浏览器使用麦克风，再试一次。');
+    if (failure.name === 'NotAllowedError' || failure.name === 'SecurityError') return new Error('请允许浏览器使用麦克风。如果已阻止，请在地址栏的网站权限中开启后重试。');
     if (failure.name === 'NotFoundError' || failure.name === 'NotReadableError') return new Error('麦克风暂时无法使用，请检查设备后再试。');
     if (failure.message.startsWith('当前浏览器')) return failure;
   }

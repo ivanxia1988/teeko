@@ -1,5 +1,6 @@
 'use client';
 
+import {LoadingStatus} from '../ui/loading-status';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
@@ -7,20 +8,21 @@ import { topicCoverArtwork, topicHistoryResponseSchema } from '../../lib/topic-l
 import { z } from 'zod';
 import { AccountRequestError, accountRequest, errorMessage } from '../product/account-request';
 import { FirstLetter } from './study-first-letter';
-import { TopicCover, TopicMessage, TopicsHeader, navigateTopic, topicLoginPath, useTopicAccount } from './topics-shell';
+import { TopicCover, TopicMessage, TopicsHeader, navigateTopic, type TopicUser, topicLoginPath, useTopicAccount } from './topics-shell';
 
 type History = z.infer<typeof topicHistoryResponseSchema>;
 const time = (seconds: number) => seconds < 60 ? `${Math.round(seconds)} 秒` : `${Math.floor(seconds / 60)} 分 ${Math.floor(seconds % 60)} 秒`;
 const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' }).format(new Date(value));
 
-export function TopicProfile({ navigate = navigateTopic }: { navigate?: (path: string) => void }) {
-  const account = useTopicAccount();
-  const [history, setHistory] = useState<History | null>(null);
-  const [loading, setLoading] = useState(true), [error, setError] = useState(''), [attempt, setAttempt] = useState(0), [page, setPage] = useState(0), [cursors, setCursors] = useState<(string | null)[]>([null]);
+export function TopicProfile({ navigate = navigateTopic, initialUser, initialHistory }: { initialUser?:TopicUser; initialHistory?:History; navigate?: (path: string) => void }) {
+  const account = useTopicAccount(initialUser);
+  const [history, setHistory] = useState<History | null>(initialHistory??null);
+  const [loading, setLoading] = useState(!initialHistory), [error, setError] = useState(''), [attempt, setAttempt] = useState(0), [page, setPage] = useState(0), [cursors, setCursors] = useState<(string | null)[]>([null]);
   const cursor = cursors[page];
   useEffect(() => {
     if (account.loading || account.error) return;
     if (!account.user) { navigate(topicLoginPath('/topics/me')); return; }
+    if(initialHistory && !cursor && !attempt){setHistory(initialHistory);setLoading(false);return;}
     const controller = new AbortController();
     accountRequest(`/topics/history?pageSize=6${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, topicHistoryResponseSchema, { signal: controller.signal })
       .then(records => { if (!controller.signal.aborted) { setHistory(records); setLoading(false); } }).catch(failure => {
@@ -29,7 +31,7 @@ export function TopicProfile({ navigate = navigateTopic }: { navigate?: (path: s
       else { setError(errorMessage(failure)); setLoading(false); }
     });
     return () => controller.abort();
-  }, [account.loading, account.error, account.user, attempt, cursor, navigate]);
+  }, [account.loading, account.error, account.user?.id, attempt, cursor, navigate, initialHistory]);
   function nextPage() { if (!history?.nextCursor) return; setLoading(true); setError(''); setCursors(values => [...values.slice(0, page + 1), history.nextCursor]); setPage(value => value + 1); }
   const months=new Map<string,History['records'][number][]>();
   for(const record of history?.records??[]){
@@ -41,7 +43,7 @@ export function TopicProfile({ navigate = navigateTopic }: { navigate?: (path: s
     <TopicsHeader active="me" user={account.user} loading={account.loading} onAvatarSaved={account.savedAvatar} navigate={navigate}/>
     <div className="study-content">
       <section aria-labelledby="study-heading"><h1 id="study-heading">学习记录</h1>
-        {account.error ? <TopicMessage title="账号暂时无法连接" retry={account.retry}><p role="alert">{account.error}</p></TopicMessage> : loading || account.loading ? <p className="tk-topic-loading" role="status">正在读取学习记录…</p> : error ? <TopicMessage title="学习记录暂时无法读取" retry={() => { setLoading(true); setError(''); setAttempt(value => value + 1); }}><p role="alert">{error}</p></TopicMessage> : <>
+        {account.error ? <TopicMessage title="账号暂时无法连接" retry={account.retry}><p role="alert">{account.error}</p></TopicMessage> : loading || account.loading ? <LoadingStatus className="tk-topic-loading">正在读取学习记录…</LoadingStatus> : error ? <TopicMessage title="学习记录暂时无法读取" retry={() => { setLoading(true); setError(''); setAttempt(value => value + 1); }}><p role="alert">{error}</p></TopicMessage> : <>
           {history?.activeClassroom && <div className="tk-topic-active"><strong>还有一次学习可以继续</strong><p>回来继续和老师聊，结束后就能查看这次记录。</p><Link className="tk-topic-button is-small" href={`/topics/classroom/${history.activeClassroom.id}`}>继续学习<ArrowRight size={15}/></Link></div>}
           {!history?.records.length ? page ? <TopicMessage title="这一页暂时没有记录"/> : <FirstLetter/> : [...months].map(([month,records])=><section key={month} className="study-month">
             <h2>{month}</h2><ul>{records.map(record=>{

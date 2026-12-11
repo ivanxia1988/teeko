@@ -1,5 +1,6 @@
 'use client';
 
+import {LoadingStatus} from '../ui/loading-status';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {orderShelf,shelfCard} from '../../lib/topic-shelf';
@@ -32,7 +33,7 @@ export function TopicCatalog() {
         </div>
       </div>
       {account.error && <p className="tk-topic-inline-note">账号连接暂未完成，仍可浏览教材。<button type="button" onClick={account.retry}>重新连接账号</button></p>}
-      {loading ? <p className="tk-topic-loading" role="status">正在读取主题…</p> : error ? <TopicMessage title="主题暂时无法读取" retry={() => { setLoading(true); setError(''); setAttempt(value => value + 1); }}><p role="alert">{error}</p></TopicMessage> : !topics.length ? <TopicMessage title="暂无主题"/> : !visible.length ? <TopicMessage title="这个分类暂无主题"><button type="button" className="tk-topic-button is-outline" onClick={() => setCategory('all')}>查看全部主题</button></TopicMessage> : <section className={"museum-shelf"+(editorial?" featured":"")} aria-label="可学习的主题">
+      {loading ? <LoadingStatus className="tk-topic-loading">正在读取主题…</LoadingStatus> : error ? <TopicMessage title="主题暂时无法读取" retry={() => { setLoading(true); setError(''); setAttempt(value => value + 1); }}><p role="alert">{error}</p></TopicMessage> : !topics.length ? <TopicMessage title="暂无主题"/> : !visible.length ? <TopicMessage title="这个分类暂无主题"><button type="button" className="tk-topic-button is-outline" onClick={() => setCategory('all')}>查看全部主题</button></TopicMessage> : <section className={"museum-shelf"+(editorial?" featured":"")} aria-label="可学习的主题">
         {visible.map((topic, index) => {
           const item=shelfCard(topic), lead=editorial && index===0;
           return <Link href={`/topics/${topic.id}`} key={topic.id} className={lead?"museum-card is-lead":"museum-card"} aria-labelledby={`topic-title-${topic.id}`}>

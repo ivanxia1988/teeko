@@ -22,3 +22,11 @@ for(const kind of ['stop','dispose'] as const)test(`camera grant racing with ${k
  resolve(f.stream);queueMicrotask(()=>owner[kind]());await opening;
  assert.equal(owner.state.status,'off');assert.equal(f.stopped,1);
 });
+
+test('only an opted-in camera transfers ownership, without reopening the device',async()=>{
+ const f=media();const before=new ClassroomCamera(()=>{},async()=>f.stream);
+ const after=new ClassroomCamera(()=>{},async()=>assert.fail('must reuse selected camera'));
+ assert.equal(before.release(),null);await before.start();const selected=before.release();assert.equal(selected,f.stream);
+ before.dispose();assert.equal(f.stopped,0);after.adopt(selected!);assert.equal(after.state.status,'on');
+ f.track.dispatchEvent(new Event('ended'));assert.equal(after.state.status,'off');assert.equal(f.stopped,1);after.dispose();
+});

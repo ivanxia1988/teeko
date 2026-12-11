@@ -1,5 +1,6 @@
 'use client';
 
+import {LoadingStatus} from '../ui/loading-status';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Eye, EyeOff } from 'lucide-react';
@@ -111,7 +112,7 @@ export function TopicAccount({ intent = 'login', next, navigate = navigatePage }
     </section>
     <section className="tk-account-main"><form noValidate onSubmit={event => { event.preventDefault(); void perform(submit); }} aria-labelledby="tk-topic-account-title">
       <h2 id="tk-topic-account-title">{recover ? stage === 'password' ? '设置新密码' : '找回密码' : intent === 'login' ? '欢迎回来' : stage === 'password' ? '设置密码' : stage === 'code' ? '验证邮箱' : '注册，开始一次交流'}</h2>
-      {loading && <p role="status">正在检查账号…</p>}
+      {loading && <LoadingStatus>正在检查账号…</LoadingStatus>}
       {error && <p className="tk-account-error" id="tk-topic-account-error" role="alert">{error}</p>}
       {loadFailed && <button type="button" className="tk-submit" onClick={() => { setLoading(true); setLoadFailed(false); setAttempt(value => value + 1); }}>重新连接</button>}
       <fieldset className="tk-account-fields" disabled={busy || loading || loadFailed}>

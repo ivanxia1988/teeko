@@ -1,7 +1,7 @@
 import { microphoneStartError, requestClassroomMicrophone, type ClassroomVoiceStart } from './classroom-voice-client';
 
 const HANDOFF_TIMEOUT_MS = 15_000;
-let pending: { id: string; media: ClassroomVoiceStart; timer: ReturnType<typeof setTimeout>; pagehide: () => void } | undefined;
+let pending: { id: string; media: ClassroomVoiceStart; camera:MediaStream|null; timer: ReturnType<typeof setTimeout>; pagehide: () => void } | undefined;
 
 export function closeTopicVoiceStart({ audioContext, stream }: ClassroomVoiceStart) {
   stream.getTracks().forEach(track => track.stop());
@@ -35,11 +35,11 @@ export function discardTopicVoiceStart(id: string) {
   if (media) closeTopicVoiceStart(media);
 }
 
-export function offerTopicVoiceStart(id: string, media: ClassroomVoiceStart) {
+export function offerTopicVoiceStart(id: string, media: ClassroomVoiceStart, camera:MediaStream|null=null) {
   if (pending) discardTopicVoiceStart(pending.id);
   const pagehide = () => discardTopicVoiceStart(id);
   window.addEventListener('pagehide', pagehide, { once: true });
-  pending = { id, media, timer: setTimeout(pagehide, HANDOFF_TIMEOUT_MS), pagehide };
+  pending = { id, media, camera, timer: setTimeout(pagehide, HANDOFF_TIMEOUT_MS), pagehide };
 }
 
 // The shared topics layout stays mounted across the intended client-side route change.
@@ -51,8 +51,14 @@ export function hasTopicVoiceStart(id: string) {
   return pending?.id === id;
 }
 
+export function takeTopicCamera(id:string){
+  if(pending?.id!==id)return null;
+  const stream=pending.camera;pending.camera=null;return stream;
+}
+
 export function takeTopicVoiceStart(id: string) {
   if (pending?.id !== id) return undefined;
+  pending.camera?.getTracks().forEach(track=>track.stop());
   const { media, timer, pagehide } = pending;
   clearTimeout(timer);
   window.removeEventListener('pagehide', pagehide);

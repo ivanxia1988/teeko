@@ -56,7 +56,7 @@ function fixture(initial:ClassroomSnapshot=snapshot,behavior:{pauseOnStop?:boole
 test('a topic classroom opened directly starts voice on a click without a separate mic check',async()=>{
  const f=fixture();
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={async()=>assert.fail('must not check microphone independently')} variant="topic"/>);
- const start=await screen.findByRole('button',{name:'开始上课'});
+ const start=await screen.findByRole('button',{name:'连接麦克风'});
  assert.equal(start.hasAttribute('disabled'),false);
  assert(!screen.queryByRole('button',{name:'检查麦克风'}));
  fireEvent.click(start);
@@ -70,7 +70,7 @@ test('the topic classroom drives the v5 teacher from playback and cancels the mi
  dom.window.HTMLMediaElement.prototype.play=async()=>{};
  try{
   const {container}=render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={f.voiceFactory}/>);
-  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+  fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));
   await waitFor(()=>assert.equal(f.starts,1));
   const stage=()=>container.querySelector('.tk-clay-stage');
   assert.equal(stage()?.getAttribute('data-pose'),'listen');
@@ -78,8 +78,15 @@ test('the topic classroom drives the v5 teacher from playback and cancels the mi
   await waitFor(()=>assert.equal(stage()?.getAttribute('data-pose'),'wide'));
   act(()=>f.level('teacher',0));
   await waitFor(()=>assert.match(stage()?.querySelector('video')?.getAttribute('src')??'',/clay-v5\/handoff\.mp4$/),{timeout:2200});
+  const forward=stage()!.querySelector('video')!;
+  forward.currentTime=.4;
   act(()=>f.level('child',.1));
   assert.equal(stage()?.getAttribute('data-pose'),'listen');
+  assert.equal(stage()!.querySelector('[data-phase="return"] video'),forward);
+  const back=stage()!.querySelector<HTMLVideoElement>('video[src$="handoff-return.mp4"]')!;
+  fireEvent.loadedMetadata(back);assert.equal(back.currentTime,1);assert.equal(back.playbackRate,2);
+  fireEvent.playing(back);assert.equal(back.getAttribute('data-visible'),'true');
+  fireEvent.ended(back);
   assert.equal(stage()?.querySelector('video'),null);
  }finally{dom.window.HTMLMediaElement.prototype.play=previous;}
 });
@@ -88,7 +95,7 @@ test('GPT topic lessons require negotiated camera requests before sharing any fr
  const f=fixture({...snapshot,preferences:{...snapshot.preferences,provider:'openai'}});
  let required=false;
  render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={options=>{required=options.requireOnDemandCamera===true;return f.voiceFactory(options);}}/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));
  await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(required,true);
 });
@@ -98,7 +105,7 @@ test('topic retry waits for the prior connection to release after cancel',async(
  const waitForClose=new Promise<void>(resolve=>{release=resolve;});
  const f=fixture(snapshot,{holdConnect:true,waitForClose});
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));
  fireEvent.click(await screen.findByRole('button',{name:'取消连接'}));
  const retry=await screen.findByRole('button',{name:'重试连接'});
  assert.equal(retry.hasAttribute('disabled'),true);
@@ -111,13 +118,19 @@ test('topic retry waits for the prior connection to release after cancel',async(
 });
 
 test('a topic route with prepared audio connects on arrival without another learner click',async()=>{
- Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>({state:'granted'})}});
+ Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:()=>assert.fail('prepared microphone must not query device permissions')}});
  const f=fixture();
  const offered:string[]=[];
  const hasPreparedVoice=(id:string)=>{offered.push(id);return offered.length===1;};
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={async()=>assert.fail('must not check microphone independently')} variant="topic" hasPreparedVoice={hasPreparedVoice}/>);
  await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(offered[0],snapshot.id);
+ fireEvent.click(screen.getByRole('button',{name:'暂停课堂'}));
+ fireEvent.click(await screen.findByRole('button',{name:'继续上课'}));
+ await waitFor(()=>assert.equal(f.starts,2));
+ assert.equal(f.calls.filter(call=>call.body?.type==='resume').length,1);
+ assert(!screen.queryByRole('button',{name:'开始上课'}));
+ assert(!screen.queryByRole('region',{name:'语音课堂'}));
  check(screen.getByRole('button',{name:'暂停课堂'}));
 });
 
@@ -135,12 +148,12 @@ test('granted microphone skips setup even without handoff when camera was denied
  await waitFor(()=>assert.equal(pageNumber(),`2 / ${course.pages.length}`));
 });
 
-test('first camera choice can be skipped while keeping the camera off',async()=>{
- Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async({name}:{name:string})=>({state:name==='camera'?'prompt':'granted'})}});
+test('a granted microphone connects without checking an undecided camera or presenting a device dialog',async()=>{
+ const queried:string[]=[];
+ Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async({name}:{name:string})=>{queried.push(name);return {state:name==='camera'?'prompt':'granted'};}}});
  const f=fixture();
  render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={f.voiceFactory}/>);
- await screen.findByRole('heading',{name:'课堂设备'});
- assert.equal(f.starts,0);fireEvent.click(screen.getByRole('button',{name:'开始上课'}));
+ await waitFor(()=>assert.equal(f.starts,1));assert.deepEqual(queried,['microphone']);assert(!screen.queryByRole('heading',{name:'课堂设备'}));
  await waitFor(()=>assert.equal(f.starts,1));check(screen.getByRole('button',{name:'开启摄像头'}));
 });
 
@@ -158,9 +171,9 @@ test('formal lessons select direct media for frozen GPT and measure the peer rou
 test('topic classroom keeps teacher circles and audio controls without learner pointing, pen or next buttons',async()=>{
  const f=fixture({...snapshot,teacherObjectIds:['apple']});
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
- await waitFor(()=>check(screen.getByRole('button',{name:'开始上课'})));
- check(screen.getByRole('button',{name:'回到主题首页'}));
- fireEvent.click(screen.getByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ await waitFor(()=>check(screen.getByRole('button',{name:'连接麦克风'})));
+ assert(!screen.queryByRole('button',{name:'回到主题首页'}));
+ fireEvent.click(screen.getByRole('button',{name:'连接麦克风'}));await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(document.querySelector('.tk-real-hotspots'),null);
  for(const name of ['指针','画笔','撤销笔迹','下一段'])assert.equal(screen.queryByRole('button',{name}),null);
  check(document.querySelector('.tk-real-annotation ellipse'));
@@ -178,7 +191,7 @@ test('topic classroom keeps teacher circles and audio controls without learner p
 test('topic classroom shows actual microphone level and keeps the bars idle while muted',async()=>{
  const f=fixture();
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));
  const meter=await screen.findByRole('img',{name:'你的麦克风音量'});
  const heights=()=>Array.from(meter.querySelectorAll('i'),bar=>Number.parseFloat(bar.style.height));
  assert.deepEqual(heights(),[5,5,5,5]);
@@ -204,24 +217,47 @@ test('topic classroom saves once and the envelope opens a recorded exchange',asy
   return readClassroom(input,init);
  };
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(letterReads,0);
  fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));assert(!screen.queryByRole('dialog',{name:'结束确认'}));
- fireEvent.click(await screen.findByRole('button',{name:'拆开课后信'}));
+ const envelope=await screen.findByRole('button',{name:'拆开课后信'});
+ assert.equal(screen.getByRole('link',{name:'返回'}).getAttribute('href'),'/topics/me');
+ await waitFor(()=>assert.equal(letterReads,1));
+ assert(!screen.queryByRole('article',{name:'给Mia'}));
+ fireEvent.click(envelope);
  const letter=await screen.findByRole('article',{name:'给Mia'});
+ assert(screen.getByRole('heading',{name:'下次重点练'}));
  await screen.findByText('It needs water.');assert(screen.getByText('It need water.'));assert(!screen.queryByText('What would you collect?'));
  assert.equal(letterReads,1);
  assert.match(letter.textContent??'',/Mia/);
  assert.match(letter.textContent??'',/Teeko 老师/);
  assert(!screen.queryByRole('heading',{name:'值得再练的表达'}));
  assert(!screen.queryByText('这次看过的内容'));
- assert.deepEqual(screen.getAllByRole('link',{name:'学习记录'}).map(link=>link.getAttribute('href')),['/topics/me','/topics/me']);
- assert.equal(screen.getByRole('link',{name:/再选一个主题/}).getAttribute('href'),'/topics');
+ assert.deepEqual(screen.getAllByRole('link',{name:'学习记录'}).map(link=>link.getAttribute('href')),['/topics/me']);
+ assert(!screen.queryByRole('link',{name:/再选一个主题/}));
+ assert.equal(screen.getByRole('link',{name:'返回'}).getAttribute('href'),'/topics/me');
  assert(!f.calls.some(call=>call.path.includes('/notes?')));
 });
 
+test('reopening an ended classroom loads quietly and shows the letter directly',async()=>{
+ const f=fixture({...snapshot,status:'ended'});
+ const original=globalThis.fetch;
+ let readCount=0;
+ globalThis.fetch=async(input,init)=>{
+  if(String(input).endsWith('/topic-letter')){
+   readCount++;return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[]});
+  }
+  return original(input,init);
+ };
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
+ assert(screen.getByText('正在读取课堂…'));
+ assert.equal(document.querySelector('.tk-topic-arrival'),null);
+ await screen.findByRole('article',{name:'给Mia'});
+ assert(!screen.queryByRole('button',{name:'拆开课后信'}));
+ assert.equal(readCount,1);assert.equal(f.starts,0);
+});
+
 test('topic recap waits for its own evidence and can retry a failed read',async()=>{
- const step={...snapshot.course.steps[0],hint:'You can say: I see an apple.'};
  let respond!: (response:Response)=>void;
  const pending=new Promise<Response>(resolve=>{respond=resolve;});
  let reads=0;
@@ -231,17 +267,17 @@ test('topic recap waits for its own evidence and can retry a failed read',async(
   if(reads===1)return pending;
   return Response.json({ok:true,classroomId:snapshot.id,courseVersion:'picnic:1',turns:[]});
  };
- render(<TopicRecap state={{...snapshot,course:{...snapshot.course,steps:[step]},status:'ended',elapsedSeconds:50}}/>);
- fireEvent.click(screen.getByRole('button',{name:'拆开课后信'}));
+ render(<TopicRecap state={snapshot}/>);
+ assert(!screen.queryByRole('button',{name:'拆开课后信'}));
  await screen.findByText('正在打开课后信…');
  await act(async()=>respond(Response.json({ok:true,classroomId:'10000000-0000-4000-8000-000000000002',courseVersion:'picnic:1',turns:[]})));
  fireEvent.click(await screen.findByRole('button',{name:'重新读取'}));
- await screen.findByText('这次记录里没有找到需要重点再练的句子。');
+ await screen.findByText('这次没有记下需要再练的句子。');
  assert.equal(reads,2);
  assert(!screen.queryByRole('button',{name:'重新读取'}));
 });
 
-test('topic classroom retains its own return route on expired login and one-click exit',async()=>{
+test('topic classroom keeps the login route and offers a single header end action leading to the letter',async()=>{
  const destinations:string[]=[];
  globalThis.fetch=async()=>Response.json({ok:false,error:{code:'UNAUTHORIZED',message:'请先登录。'}},{status:401});
  const navigate=(path:string)=>destinations.push(path);
@@ -249,9 +285,14 @@ test('topic classroom retains its own return route on expired login and one-clic
  await waitFor(()=>assert.deepEqual(destinations,[`/topics/login?next=${encodeURIComponent(`/topics/classroom/${snapshot.id}`)}`]));
  cleanup();destinations.length=0;
  const f=fixture();render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic" navigate={navigate}/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
- fireEvent.click(screen.getByRole('button',{name:'退出课堂'}));assert(!screen.queryByRole('dialog',{name:'退出确认'}));
- await waitFor(()=>assert.deepEqual(destinations,['/topics']));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));await waitFor(()=>assert.equal(f.starts,1));
+ const pause=screen.getByRole('button',{name:'暂停课堂'}),end=screen.getByRole('button',{name:'结束课堂'});
+ assert(pause.closest('header'));assert.equal(end.closest('header'),pause.closest('header'));
+ assert(!screen.queryByRole('button',{name:'退出课堂'}));assert(!document.querySelector('footer.tk-real-controls'));
+ assert(!f.calls.some(c=>c.path.includes('/diagnostics/entry')));
+ fireEvent.click(end);await screen.findByRole('button',{name:'拆开课后信'});
+ assert.deepEqual(destinations,[]);
+
 });
 
 test('leaving topic preflight ends without opening the microphone; a failed save can be retried in place',async()=>{
@@ -259,9 +300,9 @@ test('leaving topic preflight ends without opening the microphone; a failed save
  const api=globalThis.fetch;
  globalThis.fetch=async(input,init)=>String(input).endsWith('/actions')&&rejectSave?Response.json({ok:false,error:{code:'UNAVAILABLE',message:'暂时无法保存'}},{status:503}):api(input,init);
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic" navigate={path=>paths.push(path)}/>);
- fireEvent.click(await screen.findByRole('button',{name:'回到主题首页'}));
+ fireEvent.click(await screen.findByRole('button',{name:'结束课堂'}));
  const retry=await screen.findByRole('button',{name:'重试结束课堂'});assert.deepEqual(paths,[]);assert(!screen.queryByRole('button',{name:'继续上课'}));
- rejectSave=false;fireEvent.click(retry);await waitFor(()=>assert.deepEqual(paths,['/topics']));assert.equal(f.starts,0);
+ rejectSave=false;fireEvent.click(retry);await screen.findByRole('button',{name:'拆开课后信'});assert.deepEqual(paths,[]);assert.equal(f.starts,0);
 });
 
 test('topic tab closure or browser Back sends one keepalive end scoped to its connection, never on tab switches or disconnection',async()=>{
@@ -269,7 +310,7 @@ test('topic tab closure or browser Back sends one keepalive end scoped to its co
   const f=fixture(),api=globalThis.fetch;const sent:RequestInit[]=[];
   globalThis.fetch=async(input,init)=>{if(init?.keepalive)sent.push(init);return api(input,init);};
   const page=render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
-  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+  fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));await waitFor(()=>assert.equal(f.starts,1));
   const unload=new dom.window.Event('beforeunload',{cancelable:true});window.dispatchEvent(unload);assert(!unload.defaultPrevented);
   document.dispatchEvent(new dom.window.Event('visibilitychange'));assert.equal(sent.length,0);
   if(cause==='back'){window.history.pushState({},'','/topics');window.dispatchEvent(new dom.window.Event('popstate'));}
@@ -278,7 +319,7 @@ test('topic tab closure or browser Back sends one keepalive end scoped to its co
   page.unmount();window.history.replaceState({},'','/courses');
  }
  const f=fixture();render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));await waitFor(()=>assert.equal(f.starts,1));
  await act(()=>f.disconnect({...snapshot,revision:3,status:'paused'}));assert.equal(f.calls.filter(call=>call.body?.type==='end').length,0);
  fireEvent.click(await screen.findByRole('button',{name:'结束课堂'}));await waitFor(()=>assert.equal(f.calls.filter(call=>call.body?.type==='end').length,1));
 });
@@ -287,7 +328,7 @@ test('a topic closing during RTC negotiation saves the actual claimed epoch befo
  const f=fixture(snapshot,{holdConnect:true}),api=globalThis.fetch;let body:Record<string,unknown>|undefined;
  globalThis.fetch=async(input,init)=>{if(init?.keepalive)body=JSON.parse(String(init.body));return api(input,init);};
  render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={options=>{const voice=f.voiceFactory(options);return{...voice,async start(){await voice.start();options.onConnectionEpoch?.(7);}};}}/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await screen.findByText('正在连接课堂…');assert(document.querySelector('.tk-topic-arrival-face source[media="(prefers-reduced-motion: no-preference)"][srcset$="arrival.webp"]'));assert(document.querySelector('.tk-topic-arrival-face img[src$="closed.webp"]'));assert.equal(document.querySelector('.tk-topic-arrival-face video'),null);
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));await screen.findByText('正在连接课堂…');assert(document.querySelector('.tk-topic-arrival-face source[media="(prefers-reduced-motion: no-preference)"][srcset$="arrival.webp"]'));assert(document.querySelector('.tk-topic-arrival-face img[src$="closed.webp"]'));assert.equal(document.querySelector('.tk-topic-arrival-face video'),null);
  window.dispatchEvent(new dom.window.Event('pagehide'));assert.equal(body?.expectedConnectionEpoch,7);
 });
 
@@ -296,7 +337,7 @@ test('closing a topic tab during explicit end preserves the final save after its
  const f=fixture(snapshot,{waitForClose:new Promise(resolve=>{finishStop=resolve;})}),api=globalThis.fetch;
  let sent=0;globalThis.fetch=async(input,init)=>{if(init?.keepalive)sent++;return api(input,init);};
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
- fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ fireEvent.click(await screen.findByRole('button',{name:'连接麦克风'}));await waitFor(()=>assert.equal(f.starts,1));
  fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));assert.equal(f.stops,1);
  window.dispatchEvent(new dom.window.Event('pagehide'));assert.equal(sent,1);
  await act(async()=>finishStop());
@@ -732,6 +773,7 @@ test('transport failure is explained as a broken connection instead of a volunta
  f.fail({...snapshot,status:'paused',revision:2,connectionEpoch:1});
  await waitFor(()=>check(screen.getByRole('heading',{name:'课堂连接中断'})));check(screen.getByRole('alert').textContent?.includes('语音服务返回异常'));
  assert.equal(screen.getByRole('alert').getAttribute('data-voice-failure'),'provider_error');
+ assert(!screen.queryByRole('link',{name:/排查|轨迹/}));assert(!f.calls.some(c=>c.path.includes('/diagnostics/entry')));
  fireEvent.click(screen.getByRole('button',{name:'继续上课'}));await waitFor(()=>check(screen.getByRole('button',{name:'开始上课'})));assert.equal(f.starts,1);
 });
 
@@ -828,4 +870,16 @@ test('ended classrooms expose source notes in a keyboard-accessible tab and only
  assert(f.disposes>0);assert(f.visionStops>0);assert.equal(f.starts,1);
  fireEvent.click(screen.getByRole('button',{name:'继续上课'}));await waitFor(()=>check(screen.getByRole('button',{name:'开始上课'})));
  assert.equal(f.starts,1);
+});
+
+test('a server-read historical letter renders its final paper immediately without rereading on mount',async()=>{
+ let reads=0;globalThis.fetch=async()=>{reads++;throw Error('unexpected request');};
+ render(<TopicRecap state={{...snapshot,endedAt:'2026-12-10T17:30:00Z'}} initialUser={{id:'learner',email:'learner@example.invalid',profileComplete:true}} initial={{kind:'ready',evidence:{practice:[]}}}/>);
+ assert(!screen.queryByRole('heading',{name:'下次重点练'}));
+ assert(screen.getByText('这次没有记下需要再练的句子。'));
+ assert(screen.getByText('AIR MAIL'));assert.equal(screen.getByText('12月11日').getAttribute('datetime'),'2026-12-10T17:30:00Z');
+ assert(!screen.queryByRole('button',{name:'拆开课后信'}));
+ assert.equal(document.querySelector('[data-unseal]'),null);
+ assert.equal(screen.getByRole('link',{name:'返回'}).getAttribute('href'),'/topics/me');
+ await act(async()=>{});assert.equal(reads,0);
 });

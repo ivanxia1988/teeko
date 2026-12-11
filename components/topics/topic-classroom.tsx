@@ -9,5 +9,5 @@ const navigate=(path:string)=>{
  if(path==='/topics'||path.startsWith('/topics/login?next='))window.location.assign(path);
 };
 export function TopicClassroom({id}:{id:string}){
- return <Classroom classroomId={id} voiceFactory={createVoice} variant="topic" navigate={navigate} hasPreparedVoice={hasTopicVoiceStart}/>;
+ return <Classroom key={id} classroomId={id} voiceFactory={createVoice} variant="topic" navigate={navigate} hasPreparedVoice={hasTopicVoiceStart}/>;
 }

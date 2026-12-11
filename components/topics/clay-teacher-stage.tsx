@@ -1,22 +1,64 @@
 'use client';
 
-import {useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import type {TeacherAvatarInput} from '../product/teacher-avatar-state';
 import {clayAssets,ClayTeacherMotion,type ClayPose} from './clay-teacher-motion';
 
-function Gesture({pose,reduced}:{pose:'think'|'handoff';reduced:boolean}){
-  const video=useRef<HTMLVideoElement>(null);
-  const [failed,setFailed]=useState(false);
+type GesturePose='think'|'handoff';
+
+// The return clips reverse the moving part of the approved 30 fps takes, omitting the hold.
+const lastMovingFrame={handoff:42,think:30} as const;
+
+function Gesture({pose,returning,done}:{pose:GesturePose;returning:boolean;done:()=>void}){
+  const forward=useRef<HTMLVideoElement>(null),back=useRef<HTMLVideoElement>(null);
+  const [failed,setFailed]=useState(false),[showBack,setShowBack]=useState(false),[fading,setFading]=useState(false);
   useEffect(()=>{
-    const el=video.current;
-    if(!el||reduced||failed)return;
+    const el=forward.current;
+    if(!el||returning)return;
     let live=true;
     void el.play().catch(()=>{if(live)setFailed(true);});
     return ()=>{live=false;};
-  },[pose,reduced,failed]);
-  if(reduced||failed)return <img src={`${clayAssets}/${pose}.webp`} alt=""/>;
-  return <video ref={video} muted playsInline preload="auto" poster={`${clayAssets}/closed.webp`}
-    src={`${clayAssets}/${pose}.mp4`} onError={()=>setFailed(true)} aria-hidden="true"/>;
+  },[returning]);
+  useEffect(()=>{
+    if(!returning)return;
+    const el=forward.current,rev=back.current;
+    el?.pause();
+    let live=true,fadeTimer:number|undefined;
+    function fade(){
+      if(!live||fadeTimer!==undefined)return;
+      setFading(true);
+      fadeTimer=window.setTimeout(done,140);
+    }
+    function start(){
+      if(!live||!rev||!el)return;
+      rev.currentTime=Math.max(0,lastMovingFrame[pose]-Math.round(el.currentTime*30))/30;
+      rev.playbackRate=2;
+      void rev.play().catch(fade);
+    }
+    if(failed||!rev||!el)fade();
+    else if(rev.readyState>=1)start();
+    else rev.addEventListener('loadedmetadata',start,{once:true});
+    rev?.addEventListener('error',fade);
+    const timeout=window.setTimeout(fade,1250);
+    return ()=>{live=false;window.clearTimeout(timeout);window.clearTimeout(fadeTimer);rev?.removeEventListener('loadedmetadata',start);rev?.removeEventListener('error',fade);};
+  },[returning,pose,failed,done]);
+  return <div className="tk-clay-gesture" data-phase={returning?'return':'reach'} data-fading={fading}>
+    {failed?<img src={`${clayAssets}/${pose}.webp`} alt=""/>:
+      <video ref={forward} muted playsInline preload="auto" poster={`${clayAssets}/closed.webp`}
+        src={`${clayAssets}/${pose}.mp4`} onError={()=>setFailed(true)} aria-hidden="true"/>}
+    <video ref={back} muted playsInline preload="auto" data-visible={showBack} src={`${clayAssets}/${pose}-return.mp4`}
+      onPlaying={()=>setShowBack(true)} onEnded={returning?done:undefined} aria-hidden="true"/>
+  </div>;
+}
+
+function GestureLayer({wanted}:{wanted:GesturePose|null}){
+  const [clip,setClip]=useState<{pose:GesturePose;returning:boolean}|null>(null);
+  const done=useCallback(()=>setClip(null),[]);
+  useEffect(()=>{
+    if(!clip&&wanted)setClip({pose:wanted,returning:false});
+    else if(clip&&!clip.returning&&clip.pose!==wanted)setClip({...clip,returning:true});
+  },[wanted,clip]);
+  return clip?<Gesture key={clip.pose} pose={clip.pose} returning={clip.returning} done={done}/>:null;
 }
 
 export function ClayTeacherStage({level,connected,childSpeaking,celebrating,paused=false,allowHandoff=true}:TeacherAvatarInput){
@@ -49,7 +91,7 @@ export function ClayTeacherStage({level,connected,childSpeaking,celebrating,paus
       <img src={clayAssets+'/closed.webp'} alt=""/>
       {talking&&<img className="tk-clay-mouth" src={`${clayAssets}/${state}.webp`} alt=""/>}
       {state==='listen'&&active&&!reduced&&<img className="tk-clay-blink" src={clayAssets+'/blink.webp'} alt=""/>}
-      {gesture&&<Gesture key={state} pose={state} reduced={reduced}/>}
+      {active&&(reduced?(gesture&&<img src={`${clayAssets}/${state}.webp`} alt=""/>):<GestureLayer wanted={gesture?state:null}/>)}
     </div>
   </div>;
 }

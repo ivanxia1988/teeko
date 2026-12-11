@@ -24,7 +24,9 @@ export function useClassroomCamera(classroomId:string,enabled:boolean){
  useEffect(()=>{if(!enabled)owner.current?.stop();},[enabled,classroomId]);
  const stop=useCallback(()=>owner.current?.stop(),[]);
  const toggle=useCallback(()=>{if(!enabled)return;const camera=owner.current;if(!camera)return;if(camera.state.status==='on'||camera.state.status==='requesting')camera.stop();else void camera.start();},[enabled]);
- return{state,stop,toggle,enabled};
+ const release=useCallback(()=>owner.current?.release()??null,[]);
+ const adopt=useCallback((stream:MediaStream)=>{if(owner.current&&enabled)owner.current.adopt(stream);else stream.getTracks().forEach(track=>track.stop());},[enabled]);
+ return{state,stop,toggle,enabled,release,adopt};
 }
 export type CameraVisionControls={state:ClassroomVisionState;enabled:boolean;toggle():void;stop():void};
 export function ClassroomCameraButton({camera,vision,compact=false}:{camera:ReturnType<typeof useClassroomCamera>;vision?:CameraVisionControls;compact?:boolean}){

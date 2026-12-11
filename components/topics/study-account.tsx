@@ -1,5 +1,6 @@
 'use client';
 
+import {LoadingStatus} from '../ui/loading-status';
 import {useEffect,useRef,useState} from 'react';
 import {ChildAvatar,ChildAvatarPicker} from './child-avatar';
 import type {TopicUser} from './topics-shell';
@@ -64,7 +65,7 @@ export function StudyAccount({user,onSaved,navigate}:{user:TopicUser;onSaved(val
           {!profile&&<><label className="study-field">年龄<select required value={age} onChange={e=>setAge(e.target.value as ChildProfile['ageRange'])}><option value="">请选择</option>{(['8–9','10–11','12–13'] as const).map(a=><option value={a} key={a}>{a} 岁</option>)}</select></label>
             <label className="study-field">英语基础<select value={level} onChange={e=>setLevel(e.target.value as ChildProfile['level'])}><option value="unsure">不确定</option><option value="starter">刚开始学</option><option value="sentences">能说简单句</option><option value="conversation">能简单聊天</option></select></label></>}
           <button type="submit" disabled={!name.trim()||!age}>{busy?'正在保存…':panel==='name'?'保存名字':'保存头像'}</button></fieldset></form>
-          :error?<button type="button" onClick={()=>setAttempt(n=>n+1)}>重新读取</button>:<p role="status">正在读取…</p>}</>}
+          :error?<button type="button" onClick={()=>setAttempt(n=>n+1)}>重新读取</button>:<LoadingStatus>正在读取…</LoadingStatus>}</>}
       {error&&<p role="alert" className="tk-topic-error">{error}</p>}
     </section>}
   </div>;

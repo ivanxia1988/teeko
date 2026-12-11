@@ -1,5 +1,6 @@
 'use client';
 
+import {LoadingStatus} from '../ui/loading-status';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -14,9 +15,10 @@ import { classroomOptionsResponse, classroomResponse, readClassroom } from '../p
 import { TopicBackLink, TopicMessage, TopicsHeader, navigateTopic, topicLoginPath, useTopicAccount } from './topics-shell';
 import { defaultChildAvatar } from '../../lib/child-avatar';
 import { ChildAvatarPicker, ChildAvatar } from './child-avatar';
+import {useClassroomCamera} from '../product/classroom-camera';
 import { TopicPromptPanel } from './topic-prompt-preview';
 
-type Readiness = { status: 'profile' } | { status: 'ready'; configured: boolean; active: TopicHistoryResponse['activeClassroom'] } | { status: 'unavailable'; message: string };
+type Readiness = { status: 'profile' } | { status: 'ready'; configured: boolean; provider:string; active: TopicHistoryResponse['activeClassroom'] } | { status: 'unavailable'; message: string };
 type TopicDetailProps = { topicId: string; start?: boolean; navigate?: (path: string) => void; promptPreview?: TopicPromptPreview | null };
 const initialProfile: ChildProfile = { avatarId: defaultChildAvatar, name: '', ageRange: '10–11', level: 'unsure' };
 
@@ -37,6 +39,10 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
   const [readiness, setReadiness] = useState<Readiness | null>(null), [prepAttempt, setPrepAttempt] = useState(0);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const publishedTopics = useRef(new Set<string>());
+  const active=readiness?.status==='ready'?readiness.active:null;
+  const switching=!!active && active.courseId!==topicId && publishedTopics.current.has(active.courseId) && readiness?.status==='ready' && readiness.configured;
+  const camera=useClassroomCamera(topicId,readiness?.status==='ready' && readiness.configured && (!active||switching));
+  useEffect(()=>{window.addEventListener('pagehide',camera.stop);return()=>window.removeEventListener('pagehide',camera.stop);},[camera.stop]);
   const next = `/topics/${encodeURIComponent(topicId)}?start=1`;
   useEffect(() => {
     mounted.current = true;
@@ -61,6 +67,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
       ]);
       if (!signal.aborted) setReadiness({
         status: 'ready',
+        provider:options.preferences.provider,
         configured: options.providers.some(provider => provider.id === options.preferences.provider && provider.configured),
         active: history.activeClassroom,
       });
@@ -101,20 +108,31 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
     if (account.error) { account.retry(); return; }
     if (!account.user) { navigate(topicLoginPath(next)); return; }
     if (readiness?.status === 'profile') { setProfileOpen(true); return; }
-    if (readiness?.status !== 'ready' || !readiness.configured || readiness.active) return;
+    if (readiness?.status !== 'ready' || !readiness.configured || (active && !switching)) return;
 
     const controller = new AbortController();
     operation.current = controller;
     const pagehide = () => controller.abort();
     window.addEventListener('pagehide', pagehide, { once: true });
     locked.current = true; setBusy(true); setError('');
-    let media: ClassroomVoiceStart | undefined, handedOff = false;
+    let media: ClassroomVoiceStart | undefined, handedOff = false, endingPrevious = false;
     try {
       media = await openTopicVoiceStart(controller.signal);
+      if(active && switching){
+        endingPrevious=true;
+        const {classroom}=await readClassroom(active.id,controller.signal);
+        if(!isTopicCourse(classroom.course)||classroom.course.id!==active.courseId)throw new Error('上节课的状态已变化，请重试。');
+        if(classroom.status!=='ended'){
+          const saved=await accountRequest(`/classrooms/${active.id}/actions`,classroomResponse,{signal:controller.signal,body:{
+            type:'end',eventId:crypto.randomUUID(),expectedRevision:classroom.revision,expectedConnectionEpoch:classroom.connectionEpoch,
+          }});
+          if(saved.classroom.status!=='ended')throw new Error('上节课还没有保存，请重试。');
+        }
+      }
       const result = await accountRequest('/classrooms', classroomResponse, { body: { courseId: topic.id }, signal: controller.signal });
       if (!mounted.current || controller.signal.aborted) return;
       const id = result.classroom.id;
-      offerTopicVoiceStart(id, media);
+      offerTopicVoiceStart(id, media, camera.release());
       media = undefined;
       try { navigate(`/topics/classroom/${id}`); }
       catch (failure) { discardTopicVoiceStart(id); throw failure; }
@@ -124,7 +142,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
       if (failure instanceof AccountRequestError && failure.status === 401) navigate(topicLoginPath(next));
       else {
         setError(errorMessage(failure));
-        if (failure instanceof AccountRequestError && (failure.status === 409 || failure.status === 503)) refreshReadiness();
+        if (endingPrevious || (failure instanceof AccountRequestError && (failure.status === 409 || failure.status === 503))) refreshReadiness();
       }
     } finally {
       window.removeEventListener('pagehide', pagehide);
@@ -137,32 +155,12 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
     }
   }
 
-  const active = readiness?.status === 'ready' ? readiness.active : null;
-  async function finishPrevious() {
-    if (!active || locked.current) return;
-    locked.current = true; setBusy(true); setError('');
-    try {
-      const { classroom } = await readClassroom(active.id);
-      if (!isTopicCourse(classroom.course)) throw new Error('请从原课程结束课堂。');
-      if (classroom.status !== 'ended') {
-        await accountRequest(`/classrooms/${active.id}/actions`, classroomResponse, { body: {
-          type: 'end', eventId: crypto.randomUUID(), expectedRevision: classroom.revision, expectedConnectionEpoch: classroom.connectionEpoch,
-        } });
-      }
-      if (mounted.current) refreshReadiness();
-    } catch (failure) {
-      if (mounted.current) setError(errorMessage(failure));
-    } finally {
-      locked.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  }
   const needsProvider = readiness?.status === 'ready' && !readiness.configured;
   return <main className="tk-product tk-topics">
     <TopicsHeader user={account.user} loading={account.loading} onAvatarSaved={account.savedAvatar}/>
     <div className="tk-topic-content">
       {profileOpen && <TopicBackLink/>}
-      {loading ? <p className="tk-topic-loading" role="status">正在打开教材…</p>
+      {loading ? <LoadingStatus className="tk-topic-loading">正在打开教材…</LoadingStatus>
         : loadError ? <TopicMessage title="教材暂时无法读取" retry={() => { setLoading(true); setLoadError(''); setAttempt(value => value + 1); }}><p role="alert">{loadError}</p></TopicMessage>
         : !topic ? <TopicMessage title="这个主题暂未开放"><Link href="/topics" className="tk-topic-button">看看其他主题</Link></TopicMessage>
         : profileOpen && account.user && readiness?.status === 'profile' ? <section className="tk-topic-prepare" aria-labelledby="topic-prepare-title">
@@ -187,19 +185,20 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
             <h1>{shelfCard(topic).name}</h1>
             <p>{shelfCard(topic).question}</p>
             {(account.error || error) && <p role="alert" className="tk-topic-error">{account.error || error}</p>}
-            {active ? <div className="tk-topic-active">
-              <strong>还有一次学习尚未结束</strong>
-              <Link href={`/topics/classroom/${active.id}`} className="tk-topic-button is-start">回到正在进行的课堂<ArrowRight size={16}/></Link>
-              {publishedTopics.current.has(active.courseId) && <button type="button" className="tk-topic-text-button" disabled={busy} onClick={()=>{void finishPrevious();}}>结束上次课堂</button>}
-            </div> : readiness?.status === 'unavailable' ? <div className="tk-topic-error">
+            {active && !switching ? <Link href={`/topics/classroom/${active.id}`} className="tk-topic-button is-start">{active.courseId===topicId?'继续上课':'回到上节课'}<ArrowRight size={17}/></Link> : readiness?.status === 'unavailable' ? <div className="tk-topic-error">
               <p role="alert">{readiness.message}</p>
               <button type="button" className="tk-topic-button is-outline" onClick={refreshReadiness}>重新读取</button>
             </div> : needsProvider ? <>
               <p role="status">上次选择的语音老师暂不可用。</p>
               <button type="button" className="tk-topic-button is-outline" onClick={refreshReadiness}>重新检查</button>
             </> : <button className="tk-topic-button is-start" type="button" disabled={busy || account.loading || (!!account.user && !readiness)} onClick={() => { void begin(); }}>
-              {busy ? '正在准备课堂…' : account.error ? '重新连接账号' : '开始上课'}<ArrowRight size={17}/>
+              {busy ? '正在准备课堂…' : account.error ? '重新连接账号' : switching ? '结束上节课，开始本课' : '开始上课'}<ArrowRight size={17}/>
             </button>}
+            {camera.enabled&&<div className="topic-entry-camera">
+              <button type="button" role="switch" aria-label="摄像头" aria-checked={camera.state.status==='on'} aria-describedby="topic-camera-help" disabled={busy} onClick={camera.toggle}><i aria-hidden="true"/>{camera.state.status==='on'?'摄像头开启':camera.state.status==='requesting'?'取消摄像头授权':'摄像头关闭'}</button>
+              <small id="topic-camera-help">{readiness?.status==='ready'&&readiness.provider==='grok'?'开启后可以预览自己的画面，老师只听声音。':readiness?.status==='ready'&&readiness.provider==='openai'?'开启后，说「你看这个」，老师就能看图指导你。':'开启后，老师可以看到你展示的内容，给你具体指导。'}</small>
+              {camera.state.message&&<small role="status">{camera.state.message}</small>}
+            </div>}
           </section>
           <figure aria-label="教材预览"><img src={shelfCard(topic).image} alt={`${shelfCard(topic).name}教材插画`}/></figure>
         </div>}

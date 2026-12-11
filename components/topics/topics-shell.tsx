@@ -11,10 +11,11 @@ export type TopicUser = { id: string; email: string; profileComplete: boolean; a
 export const navigateTopic = (path: string) => { window.location.assign(path); };
 export const topicLoginPath = (next: string) => `/topics/login?next=${encodeURIComponent(next)}`;
 
-export function useTopicAccount() {
-  const [user, setUser] = useState<TopicUser | null>(null);
-  const [loading, setLoading] = useState(true), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);
+export function useTopicAccount(initialUser?:TopicUser) {
+  const [user, setUser] = useState<TopicUser | null>(initialUser??null);
+  const [loading, setLoading] = useState(!initialUser), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if(initialUser && attempt===0)return;
     const controller = new AbortController();
     accountRequest('/auth/state', accountState, { signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) { setUser(result.user); setLoading(false); }
@@ -22,7 +23,7 @@ export function useTopicAccount() {
       if (!controller.signal.aborted) { setError(errorMessage(failure)); setLoading(false); }
     });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt,initialUser]);
   function savedAvatar(avatarId?: ChildAvatarId) { setUser(previous=>previous ? {...previous, avatarId} : previous); }
   return { user, loading, error, savedAvatar, retry: () => { setLoading(true); setError(''); setAttempt(value => value + 1); } };
 }

@@ -263,27 +263,39 @@ test('a new account saves its profile before reading classroom preferences and s
   assert.deepEqual(calls.find(call => call.path.endsWith('/classrooms'))?.body, { courseId: 'topic-robot' });
 });
 
-test('an interrupted topic session can be ended from detail without reopening the classroom or microphone',async()=>{
- const original=handler;let ended=false,mic=0;
- Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{mic++;throw Error('must not start media');}}});
- handler=call=>{
-  if(call.path.endsWith('/auth/state'))return ok({user,flow:null});
-  if(call.path.includes('/topics/history'))return ok({...emptyHistory,activeClassroom:ended?null:{id,courseId:'topic-robot',status:'paused',provider:'qwen'}});
-  if(call.path.endsWith('/classrooms/'+id))return ok({classroom:{...snapshot,status:'paused',revision:7,connectionEpoch:2}});
-  if(call.path.endsWith('/actions')){assert.equal(call.body?.type,'end');assert.equal(call.body?.expectedConnectionEpoch,2);ended=true;return ok({classroom:{...snapshot,status:'ended',revision:8,endReason:'manual',endedAt:'2026-11-21T00:01:00Z'}});}
-  return original(call);
- };
- render(<TopicDetail topicId="topic-robot" navigate={()=>assert.fail('must not navigate')}/>);
- fireEvent.click(await screen.findByRole('button',{name:'结束上次课堂'}));
- await screen.findByRole('button',{name:'开始上课'});assert(ended);assert.equal(mic,0);
-});
+for(const scenario of ['success','mic-denied','save-failed'] as const){
+ test('switching topics explicitly saves the old session before starting the new one: '+scenario,async()=>{
+  const original=handler,paths:string[]=[];const oldId='10000000-0000-4000-8000-000000000009';
+  const oldCourse=TOPIC_CATALOG.find(c=>c.id!=='topic-robot')!;let ended=false;
+  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{
+    if(scenario==='mic-denied')throw new DOMException('denied','NotAllowedError');return {getTracks:()=>[]};}}});
+  handler=call=>{
+   if(call.path.endsWith('/auth/state'))return ok({user,flow:null});
+   if(call.path.includes('/topics/history'))return ok({...emptyHistory,activeClassroom:ended?null:{id:oldId,courseId:oldCourse.id,status:'paused',provider:'qwen'}});
+   const prior={...snapshot,id:oldId,course:{...snapshot.course,id:oldCourse.id},status:'paused',revision:7,connectionEpoch:2};
+   if(call.path.endsWith('/classrooms/'+oldId))return ok({classroom:prior});
+   if(call.path.endsWith('/actions')){
+    assert.equal(call.body?.type,'end');assert.equal(call.body?.expectedConnectionEpoch,2);
+    if(scenario==='save-failed')return Response.json({ok:false,error:{code:'CONFLICT',message:'状态已变化'}},{status:409});
+    ended=true;return ok({classroom:{...prior,status:'ended',revision:8,endReason:'manual',endedAt:'2026-11-21T00:01:00Z'}});
+   }
+   if(call.path.endsWith('/classrooms'))assert(ended);
+   return original(call);
+  };
+  render(<TopicDetail topicId="topic-robot" navigate={p=>paths.push(p)}/>);
+  const start=await screen.findByRole('button',{name:'结束上节课，开始本课'});
+  assert(!calls.some(c=>c.method==='POST'));fireEvent.click(start);
+  if(scenario==='success'){await waitFor(()=>assert.deepEqual(paths,[`/topics/classroom/${id}`]));assert(ended);}
+  else{await screen.findByRole('alert');assert(!ended);assert.equal(paths.length,0);assert(!calls.some(c=>c.path.endsWith('/classrooms')));}
+ });
+}
 
 test('an unfinished original classroom is offered for recovery and never replaced with a new topic session', async () => {
   const original = handler;
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, activeClassroom: { id, courseId: 'picnic', status: 'paused', provider: 'qwen' } }) : original(call);
   render(<TopicDetail topicId="topic-robot" start/>);
-  await waitFor(() => assert(screen.getByRole('link', { name: '回到正在进行的课堂' })));
-  assert.equal(screen.getByRole('link', { name: '回到正在进行的课堂' }).getAttribute('href'), `/topics/classroom/${id}`);
+  await waitFor(() => assert(screen.getByRole('link', { name: '回到上节课' })));
+  assert.equal(screen.getByRole('link', { name: '回到上节课' }).getAttribute('href'), `/topics/classroom/${id}`);
   assert.equal(screen.queryByRole('button', { name: '开始上课' }), null);
   assert(!calls.some(call => call.path.endsWith('/classrooms') || call.path.endsWith('/actions')));
 });
@@ -302,7 +314,7 @@ test('a course package uses the same topic catalog and resume URLs as built-in t
   assert.equal((await screen.findByRole('link', {name: /海鸟为什么会飞/})).getAttribute('href'), `/topics/${idFromPackage}`);
   catalog.unmount();
   const detail = render(<TopicDetail topicId={idFromPackage} start/>);
-  assert.equal((await screen.findByRole('link', {name: '回到正在进行的课堂'})).getAttribute('href'), `/topics/classroom/${id}`);
+  assert.equal((await screen.findByRole('link', {name: '继续上课'})).getAttribute('href'), `/topics/classroom/${id}`);
   detail.unmount();
   render(<TopicProfile/>);
   assert.equal((await screen.findByRole('link', {name: '继续学习'})).getAttribute('href'), `/topics/classroom/${id}`);
@@ -443,4 +455,25 @@ test('an original lesson bookmark never opens media or ends a lesson without a c
   fireEvent.click(screen.getByRole('button',{name:'结束旧版课堂'}));
   assert.equal((await screen.findByRole('link',{name:'去选主题'})).getAttribute('href'),'/topics');
   assert.equal(calls.filter(c=>c.path.endsWith('/actions')).length,1);assert.equal(media,0);
+});
+
+test('server-read learning history shows the first page without an account or record loading frame',async()=>{
+ render(<TopicProfile initialUser={user} initialHistory={{ok:true,activeClassroom:null,nextCursor:null,records:[]}}/>);
+ assert(screen.getByRole('heading',{name:'学习记录'}));
+ assert(!screen.queryByText('连接账号…'));assert(!screen.queryByText('正在读取学习记录…'));
+ await waitFor(()=>assert.equal(calls.length,0));
+});
+
+test('one camera switch click requests video only and denial does not block starting',async()=>{
+ const original=handler,inputs:MediaStreamConstraints[]=[];
+ handler=call=>call.path.endsWith('/auth/state')?ok({user,flow:null}):original(call);
+ Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async (constraints:MediaStreamConstraints)=>{
+  inputs.push(constraints);throw new DOMException('denied','NotAllowedError');
+ }}});
+ render(<TopicDetail topicId="topic-robot"/>);
+ const toggle=await screen.findByRole('switch',{name:'摄像头'});
+ assert.equal(toggle.getAttribute('aria-checked'),'false');assert.equal(inputs.length,0);
+ fireEvent.click(toggle);assert.equal(inputs.length,1);assert.equal(inputs[0].audio,false);assert(inputs[0].video);
+ await screen.findByText(/摄像头未获授权/);assert(!screen.getByRole('button',{name:'开始上课'}).hasAttribute('disabled'));
+ assert.equal(screen.queryByRole('button',{name:'开启摄像头'}),null);
 });
