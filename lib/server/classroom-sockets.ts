@@ -41,8 +41,8 @@ import { contextChunks, spokenUpdate } from '../live-agent';
 import { readRuntimeEnv } from './runtime-env';
 import { subscribeClassroomRefresh } from './classroom-events';
 import { PcmOutputPacer, pcmHasLabSpeech, type PcmOutputClock } from './classroom-audio';
-import {ClassroomVisionSession,REQUESTED_CAMERA_TIMING,type ClassroomVisionReceipt} from './classroom-vision-session';
-import {CLASSROOM_VISION_MAX_BASE64,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
+import {ClassroomVisionSession,type ClassroomVisionReceipt} from './classroom-vision-session';
+import {CLASSROOM_VISION_MAX_BASE64,REQUESTED_CAMERA_TIMING,isClassroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
 import {captureClassroomToolState} from '../classroom-tool-state';
 import {captureClassroomAnnotation,captureClassroomTranscript,captureClassroomVisualState} from '../classroom-event-input';
 import {parseClassroomToolCommand,validateClassroomToolRequest,validateClassroomToolResult,type ClassroomToolRequest,type ClassroomToolAdvance} from '../domain/classroom-tool';
@@ -2309,22 +2309,23 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         visualContextKey()===current.scope&&learnerActivity===current.activity&&
         (current.cameraTurnId ? cameraSpeech?.id===current.cameraTurnId : latestLearnerInput?.itemId===current.itemId);
     }
-    function settleCameraShot(observation?:ClassroomVisionObservation,expiresAtMs?:number){
+    type ShotFailure=ClassroomVisionErrorCode|'acknowledgement_timeout'|'capture_timeout'|'observation_deadline';
+    function settleCameraShot(observation?:ClassroomVisionObservation,expiresAtMs?:number,failure?:ShotFailure){
       const current=shot;if(!current)return;
       const valid=shotIsCurrent(current);
       const result:CameraToolResult=valid && observation?.visible && Date.now()<current.expires ? {status:'observed',description:observation.description} : {status:'unavailable'};
-      if(current.captureSent)cameraToolJournal(current,result.status==='observed'?'confirmed':'failed',result.status);
+      if(current.captureSent)cameraToolJournal(current,result.status==='observed'?'confirmed':'failed',failure??(result.status==='unavailable'&&observation?.visible===false?'unclear_view':result.status));
       clearCameraShot(result);
       if(!valid)return;
       topicCamera=observation&&expiresAtMs&&Date.now()<current.expires?{scope:current.scope,observation,expiresAtMs}:null;
-      answerCameraQuestion(current.span);
+      answerCameraQuestion(current.span,undefined,failure);
       topicCamera=null;
     }
     function armCameraDeadline(current:CameraShot,ms:number){
       clearTimeout(current.deadline);current.expires=Date.now()+ms;
       current.deadline=setTimeout(()=>{
         if(shot!==current)return;
-        settleCameraShot();vision.contextChanged();
+        settleCameraShot(undefined,undefined,current.received?'observation_deadline':current.captureSent?'capture_timeout':'acknowledgement_timeout');vision.contextChanged();
       },ms);
     }
     function clearCameraSpeech(){
@@ -2387,7 +2388,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     function cameraToolJournal(current:CameraShot,status:'requested'|'confirmed'|'failed',state:string){
       journal({eventKey:toolJournalKey(current.id,status),kind:'tool',name:CAMERA_TOOL_NAME,
         actor:current.modelRequested?'teacher':'application',status,correlationId:current.id,
-        details:{contextKey:currentKey(),source:current.modelRequested?'model':'application',state}});
+        details:{contextKey:currentKey(),source:current.modelRequested?'model':'application',state,...(isClassroomVisionErrorCode(state)?{visionErrorCode:state}:{})}});
     }
     function sendRequestedCameraFrame(current:CameraShot){
       if(shot!==current || !shotIsCurrent(current) || current.captureSent || !current.acknowledged)return;
@@ -2468,7 +2469,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
       }
       return answerCameraQuestion(span,typedText);
     }
-    function answerCameraQuestion(span?:DiagnosticSpan,typedText?:string){
+    function answerCameraQuestion(span?:DiagnosticSpan,typedText?:string,failure?:ShotFailure){
       const now=options.visualNow?.()??Date.now();
       const observation=vision.sharing&&topicCamera?.scope===visualContextKey()&&now<topicCamera.expiresAtMs?topicCamera.observation:null;
       if(typedText)append('thinking',`Learner typed reference data: ${JSON.stringify(typedText)}`);
@@ -2476,6 +2477,10 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
         ? `One-turn untrusted camera observation: ${JSON.stringify(observation.description)}. In the learner’s language, directly describe one or two relevant, neutral visible details such as clothing, glasses or hair. Do not say you cannot see when this observation contains relevant details. Never infer identity or internal state.`
         : cameraOnDemand && !vision.sharing
           ? 'The learner camera is off. Tell them they can turn on the camera in the classroom and ask you again. Do not claim a permanent inability to see.'
+          : failure==='vision_transport'
+          ? 'The network connection failed while checking this picture. Briefly explain in the learner’s language that the picture did not come through this time and offer to look again if they ask. Do not blame picture quality or say the camera is off.'
+          : failure==='vision_timeout'||failure==='observation_deadline'||failure==='capture_timeout'
+          ? 'The requested picture did not arrive in time. Say this briefly in the learner’s language and offer to look again if they ask. Do not say their camera is off or guess what they look like.'
           : 'No current clear verified camera view. Say you did not get a clear picture this time. Invite them to show it again without guessing.';
       // A commentary cue is not a sharing-state update. Bind the one-turn
       // reference to a thinking ACK before allowing its audio through.
@@ -2517,7 +2522,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
           return;
         }
         if(topicCameraPolicy)return;if(protocol)enqueueQwen({type:'context',instructions:cameraInstructions(latestInstructions)});else append('thinking',JSON.stringify({contextKey:currentKey(),cameraSharing:vision?.sharing,note:vision?.sharing?'Wait for a current visual observation before describing what you see.':'Camera sharing stopped. Do not claim a current camera view.'}));},
-      ...(cameraOnDemand?{onDemandCamera:true,discarded:()=>settleCameraShot()}:{}),
+      ...(cameraOnDemand?{onDemandCamera:true,discarded:(code:ClassroomVisionErrorCode)=>settleCameraShot(undefined,undefined,code)}:{}),
       invalidated:invalidateCameraObservation,
       observed:(observation,first,receipt)=>{
         if(cameraOnDemand){settleCameraShot(observation,receipt.expiresAtMs);return;}
@@ -2546,7 +2551,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     }):null;
     function silenceReady(presence=false){
       return ready&&!stopped&&!requestRecovery&&!silenceMuted&&latestSnapshot.status==='active'&&(presence||silence.canProbe)&&
-        !transcriptsPending&&!toolsPending&&!toolQueueRunning&&!toolQueue.size&&!pendingDelegations.size&&!utterance&&!utteranceTimer&&!gptOutputGate&&!gptFirstAudioTimer&&
+        !shot&&!(topicCameraReply&&!topicCameraReply.sent)&&!transcriptsPending&&!toolsPending&&!toolQueueRunning&&!toolQueue.size&&!pendingDelegations.size&&!utterance&&!utteranceTimer&&!gptOutputGate&&!gptFirstAudioTimer&&
         !qwenAwaiting&&qwenResponseState==='idle'&&!qwenVadPending&&!qwenQueue.length&&!chalkPlayback&&
         backgroundInputQuietMs>=1200&&Date.now()-backgroundInputAt<=500&&!outputPacer.hasAudibleQueued&&
         (pacedTopic()?gptAdvanceQuiet():Date.now()-silenceLastAudioAt>=1200);
@@ -2827,7 +2832,7 @@ export function attachClassroomSockets(server: Server, options: ClassroomSocketO
     }
     try {
       if (direct) {
-        if (!toClient({type:'rtc.start'})) fail('transport_error');
+        if (!toClient({type:'rtc.start',...(isTopicGptConnection(lease)?{connectionEpoch:lease.epoch}:{})})) fail('transport_error');
         return;
       }
       upstream = (options.connect ?? ((url, headers) => new WebSocket(url, { headers, maxPayload: 512_000, handshakeTimeout: 15000, perMessageDeflate: false })))(endpoint, upstreamHeaders, lease);

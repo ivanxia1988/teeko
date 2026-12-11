@@ -17,6 +17,13 @@ test('only explicit questions about the learner camera are recognized',()=>{
   assert.equal(requestedLearnerCamera(text),false,text);
  }
 });
+test('short conversational lead-ins preserve a direct camera question without accepting quotes or revocation',()=>{
+ for(const words of ['Mm. Okay, now can you see me?', 'Yeah, good. Can you see me?', 'Okay, now how do I look?', '嗯，好的，老师，我看起来怎么样？', '老师，嗯，现在能看到我吗？'])
+  assert.equal(requestedLearnerCamera(words),true,words);
+ for(const words of ['Mm. Okay, now can you see me? Actually, never mind.', 'Yeah, good. She asked “Can you see me?”', 'Okay, now can you see my textbook?', 'I said can you see me', '嗯，好的，老师，我不想让你看我', '嗯，好的，老师，他说“我看起来怎么样”', '好的，老师，看看课本上的图'])
+  assert.equal(requestedLearnerCamera(words),false,words);
+});
+
 test('a learner asking what they look like requests their own camera',()=>{
  for(const text of [
   'How I look','How do I look?','What do I look like?','What I look like right now?',

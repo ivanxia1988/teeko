@@ -41,6 +41,7 @@ export type ClassroomVoiceClientOptions = {
   requireOnDemandCamera?:boolean;
   onState(state: VoiceState): void;
   onSnapshot(snapshot: ClassroomSnapshot): void;
+  onConnectionEpoch?(epoch:number):void;
   onLevel(role: 'child' | 'teacher', level: number): void;
   onError(message: string): void;
   onFailure?(failure: ClassroomVoiceFailure): void;
@@ -223,6 +224,7 @@ export class ClassroomVoiceClient {
       if (!direct || !this.stream || this.ready) { this.directFailure('protocol_error'); return; }
       try {
         if (event.type === 'rtc.start' && this.rtcPhase === 'waiting') {
+          if(typeof event.connectionEpoch==='number'&&Number.isSafeInteger(event.connectionEpoch)&&event.connectionEpoch>0)this.options.onConnectionEpoch?.(event.connectionEpoch);
           this.rtcPhase = 'offering';
           const sdp = await direct.offer(this.stream);
           if (this.stopped) return;

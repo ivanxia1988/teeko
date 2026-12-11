@@ -6,8 +6,9 @@ export const normalizeClassroomSpeech=(text:string)=>text.toLowerCase().replace(
 function learnerCameraWords(text:string){
  // A quoted practice sentence alone is not permission to use the camera.
  const input=normalizeClassroomSpeech(text.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|(?<![\p{L}\p{N}])'[^'\r\n]*'(?![\p{L}\p{N}])/gu,' '));
- return {english:input.replace(/^(?:hey )?(?:teeko|teacher) /,'').replace(/^please | please$/g,''),
-  chinese:input.replace(/ /g,'').replace(/^(?:嗯|诶|哎)?(?:teeko老师|老师|teeko)?/,'')};
+ // Strip only bounded conversational fillers before matching the entire remaining request.
+ return {english:input.replace(/^(?:(?:mm|hmm|um|uh|okay|ok|yeah|yes|good|now) ){1,4}/,'').replace(/^(?:hey )?(?:teeko|teacher) /,'').replace(/^please | please$/g,''),
+  chinese:input.replace(/ /g,'').replace(/^(?:嗯|呃|诶|哎|好的|好吧|好呀|teeko老师|老师|teeko){1,4}/,'')};
 }
 
 function asksAboutOwnAppearance({english,chinese}:ReturnType<typeof learnerCameraWords>){

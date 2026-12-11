@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { refreshClassroom } from '../lib/server/classroom-events';
 import { createGptDirectCall } from '../lib/server/classroom-gpt-direct';
 import { attachClassroomSockets, type VoiceLease } from '../lib/server/classroom-sockets';
+import { ClassroomVisionError } from '../lib/classroom-vision';
 import { captureClassroomToolState } from '../lib/classroom-tool-state';
 import { ROBOT_READING_COURSE } from '../lib/server/robot-reading-course';
 import { sanitizeClassroomJournalEntry } from '../lib/classroom-journal';
@@ -33,7 +34,7 @@ function pcm(value: number, ms: number) {
 }
 
 async function fixture(t: TestContext, options: {
-  cameraResponses?:boolean;manualCameraAcknowledgement?:boolean;cameraObservation?:string;visualNow?:()=>number;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
+  topicIdleNow?:()=>number;cameraResponses?:boolean;manualCameraAcknowledgement?:boolean;cameraObservation?:string;visualNow?:()=>number;onObserve?:(signal:AbortSignal)=>Promise<void>; language?:'english'|'bilingual';
   provider?: 'openai' | 'qwen'; delayCreate?: boolean; delayAttach?: boolean; responseProgressMs?: number; delayHangup?: boolean;
 } = {}) {
   const id = randomUUID(), provider = options.provider ?? 'openai';
@@ -82,7 +83,7 @@ async function fixture(t: TestContext, options: {
   const lease: VoiceLease = {
     id, epoch: 1, provider, instructions, initialCue: 'Greet the learner.', remainingMs: 600_000, snapshot,
     ...(options.cameraResponses?{gptRobotHighlight:{model:'fixture-backend',apply:async()=>false}}:{}),
-    ...(options.cameraObservation ? {observe:async(_input,signal)=>{observationCalls++;await options.onObserve?.(signal);return {visible:true,description:options.cameraObservation!};}} : {}),
+    ...(options.cameraObservation ? {observe:async(input,signal)=>{assert.equal(input.onDemandCamera,true);observationCalls++;await options.onObserve?.(signal);return {visible:true,description:options.cameraObservation!};}} : {}),
     heartbeat: async () => revoked ? null : { snapshot, instructions },
     started: async value => { started.push(value); },
     transcript: async value => { transcripts.push(value); },
@@ -95,7 +96,7 @@ async function fixture(t: TestContext, options: {
     closed: async () => { released++; },
   };
   const owner = attachClassroomSockets(app, {
-    directOpenAI: true, visualNow:options.visualNow, origin, open: async () => lease,
+    directOpenAI: true, topicIdleNow:options.topicIdleNow,visualNow:options.visualNow, origin, open: async () => lease,
     config: () => ({ key: 'fixture-only', childDataReady: true,
       model: provider === 'qwen' ? 'qwen3.8-omni-flash-realtime' : 'gpt-live-1',
       voice: provider === 'qwen' ? 'Tina' : 'gleam', workspaceId: 'workspace', region: 'cn-beijing' }),
@@ -170,6 +171,11 @@ async function fixture(t: TestContext, options: {
     },
   };
 }
+
+test('GPT topic sends its actual owner epoch before RTC offer and any ready snapshot',async t=>{
+ const f=await fixture(t,{cameraObservation:'A test scene.'});await until(()=>f.received('rtc.start').length===1,'RTC start missing');
+ assert.equal(f.received('rtc.start')[0].connectionEpoch,1);assert.equal(f.received('ready').length,0);
+});
 
 test('direct classroom requires the sideband and browser media, starts once and keeps provider controls private', async t => {
   const f = await fixture(t, { delayAttach: true });
@@ -456,10 +462,10 @@ for (const mode of ['speech','typed','cancelled'] as const) test('direct topic c
   assert.equal(f.journal.some(e=>JSON.stringify(e).includes(description)),false);
 });
 
-for(const outcome of ['rejected','interrupted'] as const)test('on-demand camera '+outcome+' preserves the call without reusing the image',async t=>{
+for(const outcome of ['rejected','timeout','transport','interrupted'] as const)test('on-demand camera '+outcome+' preserves the call without reusing the image',async t=>{
   let signal:AbortSignal|undefined,release!:()=>void;
   const complete=new Promise<void>(resolve=>{release=resolve;});
-  const f=await fixture(t,{cameraObservation:'A private red sample.',onObserve:async current=>{signal=current;if(outcome==='rejected')throw new Error('private vendor detail');await complete;}});
+  const f=await fixture(t,{cameraObservation:'A private red sample.',onObserve:async current=>{signal=current;if(outcome==='rejected')throw new Error('private vendor detail');if(outcome==='timeout'||outcome==='transport')throw new ClassroomVisionError(outcome==='transport'?'vision_transport':'vision_timeout');await complete;}});
   await f.offer();await f.connected();f.send({type:'vision.start',generation:1});await f.barrier();
   const speak=(words:string)=>{
     f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
@@ -479,11 +485,44 @@ for(const outcome of ['rejected','interrupted'] as const)test('on-demand camera 
     await until(()=>!!signal?.aborted,'New learner turn did not abort old observation');release();
   }else{
     await until(()=>f.providerEvents.some(e=>e.type==='session.thinking.append'&&String(e.content).includes('authoritative camera state')&&String(e.content).includes('"cameraObservation":null')),'Missing honest fallback');
+    const failed=f.journal.filter(e=>(e as Event).name==='inspect_learner_camera'&&(e as Event).status==='failed');
+    assert.equal(failed.length,1);
+    assert.equal(((failed[0] as Event).details as Event).visionErrorCode,outcome==='timeout'?'vision_timeout':outcome==='transport'?'vision_transport':'vision_provider_unavailable');
+    if(outcome==='timeout'||outcome==='transport'){
+      const state=f.providerEvents.find(e=>e.type==='session.thinking.append'&&String(e.content).includes('authoritative camera state'))!;
+      f.fromProvider({type:'session.thinking.appended',client_event_id:state.event_id});
+      await until(()=>f.providerEvents.some(e=>e.type==='session.commentary.append'&&String(e.content).includes(outcome==='transport'?'network connection failed':'did not arrive in time')),'Network failure or timeout is distinct from a camera being off or a blurry image');
+    }
   }
   await f.barrier();assert.equal(f.observationCalls,1);
   assert(!f.received('vision.state').some(e=>e.status==='error'));
   assert(!JSON.stringify(f.providerEvents).includes('A private red sample.'));
   assert(!JSON.stringify(f.browserEvents).includes('private vendor detail'));
+});
+
+test('no idle presence probe interrupts a learner who is waiting for a camera result',async t=>{
+ let now=0,release!:()=>void;
+ const waiting=new Promise<void>(resolve=>{release=resolve;});
+ const f=await fixture(t,{topicIdleNow:()=>now,cameraObservation:'A blue cap.',onObserve:()=>waiting});
+ await f.offer();await f.connected();f.send({type:'vision.start',generation:1});
+ f.fromProvider({type:'session.input_audio.append',audio:pcm(2000,300)});
+ f.fromProvider({type:'session.input_transcript.delta',delta:'Mm. Okay, now can you see me?'});
+ f.fromProvider({type:'session.input_audio.append',audio:pcm(0,1200)});
+ await until(()=>f.received('vision.capture').length===1,'Missing camera capture');
+ const image=Buffer.from([255,216,255,192,0,11,8,0,240,1,64,1,1,17,0,255,217]).toString('base64');
+ f.send({type:'vision.frame',generation:1,sequence:1,requestId:f.received('vision.capture')[0].requestId,image});
+ await until(()=>f.observationCalls===1,'Observer not called');
+ now=31000;
+ const timer=setInterval(()=>f.fromProvider({type:'session.input_audio.append',audio:pcm(0,200)}),100);
+ try{
+  await delay(1750);
+  assert.equal(f.received('playback.probe').length,0,'Idle monitor probed while awaiting the requested picture');
+  release();
+  await until(()=>f.providerEvents.some(e=>e.type==='session.thinking.append'&&String(e.content).includes('authoritative camera state')),'No camera result');
+  const result=f.providerEvents.find(e=>e.type==='session.thinking.append'&&String(e.content).includes('authoritative camera state'))!;
+  f.fromProvider({type:'session.thinking.appended',client_event_id:result.event_id});
+  await until(()=>f.received('playback.probe').length>0,'Presence checks did not resume');
+ }finally{clearInterval(timer);release();}
 });
 
 for(const scenario of ['slow','expired'] as const)test('scoped camera answer after '+scenario+' inference uses one appropriate reference and permits another request',async t=>{

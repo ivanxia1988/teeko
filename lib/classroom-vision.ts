@@ -4,6 +4,8 @@ export const CLASSROOM_VISION_FRAME_MS = 1000;
 export const CLASSROOM_VISION_MAX_WIDTH = 640;
 export const CLASSROOM_VISION_MAX_HEIGHT = 480;
 export const CLASSROOM_VISION_OPENAI_INTERVAL_MS = 3000;
+// Separate HTTP inference, the session's delivery deadline and the lifetime of the captured frame.
+export const REQUESTED_CAMERA_TIMING={captureMs:3500,httpMs:14000,observeMs:15500,evidenceMs:19000,delegationMs:32000} as const;
 export const CLASSROOM_VISION_ERROR_CODES=['vision_invalid_frame','vision_authorization','vision_authentication','vision_rate_limited','vision_provider_unavailable','vision_timeout','vision_cancelled','vision_result_invalid','vision_result_rejected','vision_request_rejected','vision_transport','vision_unavailable'] as const;
 export type ClassroomVisionErrorCode=typeof CLASSROOM_VISION_ERROR_CODES[number];
 export function isClassroomVisionErrorCode(value:unknown): value is ClassroomVisionErrorCode {
@@ -42,4 +44,4 @@ export type ClassroomVisionCommand =
  | {type:'vision.stop';generation:number}
  | {type:'vision.frame';generation:number;sequence:number;image:string};
 export type ClassroomVisionObservation = {visible:boolean;description:string};
-export type ClassroomVisionObserver = (input:{image:string;contextKey:string;objective:string;source?:'camera'|'board'},signal:AbortSignal)=>Promise<ClassroomVisionObservation>;
+export type ClassroomVisionObserver = (input:{image:string;contextKey:string;objective:string;source?:'camera'|'board';onDemandCamera?:true;canReconnect?:()=>Promise<boolean>},signal:AbortSignal)=>Promise<ClassroomVisionObservation>;

@@ -115,13 +115,15 @@ test('topic classroom keeps teacher circles and audio controls without learner p
  const f=fixture({...snapshot,teacherObjectIds:['apple']});
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
  await waitFor(()=>check(screen.getByRole('button',{name:'开始上课'})));
- assert.equal(screen.getByRole('link',{name:'回到主题首页'}).getAttribute('href'),'/topics');
+ check(screen.getByRole('button',{name:'回到主题首页'}));
  fireEvent.click(screen.getByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(document.querySelector('.tk-real-hotspots'),null);
  for(const name of ['指针','画笔','撤销笔迹','下一段'])assert.equal(screen.queryByRole('button',{name}),null);
  check(document.querySelector('.tk-real-annotation ellipse'));
  check(screen.getByRole('button',{name:'暂停课堂'}));
  check(screen.getByRole('button',{name:'关闭麦克风'}));
+ const sound=screen.getByRole('button',{name:'开启课堂提示音'});fireEvent.click(sound);
+ check(screen.getByRole('button',{name:'关闭课堂提示音'}));assert.equal(f.muted.length,0);
  assert.equal(f.points.length,0);assert.equal(f.interactions.length,0);
 });
 
@@ -156,7 +158,7 @@ test('topic classroom saves the session and opens the teacher letter with practi
  render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic"/>);
  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
  assert.equal(letterReads,0);
- fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));fireEvent.click(screen.getByRole('button',{name:'结束并保存'}));
+ fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));assert(!screen.queryByRole('dialog',{name:'结束确认'}));
  const letter=await screen.findByRole('article',{name:'Teeko 的课后信'});
  await screen.findByText('I see an apple.');
  assert.equal(letterReads,1);
@@ -188,7 +190,7 @@ test('topic recap waits for its own evidence and can retry a failed read',async(
  assert(!screen.queryByRole('button',{name:'重新读取'}));
 });
 
-test('topic classroom retains its own return route on expired login and confirmed exit',async()=>{
+test('topic classroom retains its own return route on expired login and one-click exit',async()=>{
  const destinations:string[]=[];
  globalThis.fetch=async()=>Response.json({ok:false,error:{code:'UNAUTHORIZED',message:'请先登录。'}},{status:401});
  const navigate=(path:string)=>destinations.push(path);
@@ -197,8 +199,56 @@ test('topic classroom retains its own return route on expired login and confirme
  cleanup();destinations.length=0;
  const f=fixture();render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} checkMicrophone={f.checkMicrophone} variant="topic" navigate={navigate}/>);
  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
- fireEvent.click(screen.getByRole('button',{name:'退出课堂'}));fireEvent.click(screen.getByRole('button',{name:'保存并退出'}));
+ fireEvent.click(screen.getByRole('button',{name:'退出课堂'}));assert(!screen.queryByRole('dialog',{name:'退出确认'}));
  await waitFor(()=>assert.deepEqual(destinations,['/topics']));
+});
+
+test('leaving topic preflight ends without opening the microphone; a failed save can be retried in place',async()=>{
+ const f=fixture(),paths:string[]=[];let rejectSave=true;
+ const api=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>String(input).endsWith('/actions')&&rejectSave?Response.json({ok:false,error:{code:'UNAVAILABLE',message:'暂时无法保存'}},{status:503}):api(input,init);
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic" navigate={path=>paths.push(path)}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'回到主题首页'}));
+ const retry=await screen.findByRole('button',{name:'重试结束课堂'});assert.deepEqual(paths,[]);assert(!screen.queryByRole('button',{name:'继续上课'}));
+ rejectSave=false;fireEvent.click(retry);await waitFor(()=>assert.deepEqual(paths,['/topics']));assert.equal(f.starts,0);
+});
+
+test('topic tab closure or browser Back sends one keepalive end scoped to its connection, never on tab switches or disconnection',async()=>{
+ for(const cause of ['close','back']){
+  const f=fixture(),api=globalThis.fetch;const sent:RequestInit[]=[];
+  globalThis.fetch=async(input,init)=>{if(init?.keepalive)sent.push(init);return api(input,init);};
+  const page=render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
+  fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+  const unload=new dom.window.Event('beforeunload',{cancelable:true});window.dispatchEvent(unload);assert(!unload.defaultPrevented);
+  document.dispatchEvent(new dom.window.Event('visibilitychange'));assert.equal(sent.length,0);
+  if(cause==='back'){window.history.pushState({},'','/topics');window.dispatchEvent(new dom.window.Event('popstate'));}
+  window.dispatchEvent(new dom.window.Event('pagehide'));window.dispatchEvent(new dom.window.Event('pagehide'));
+  assert.equal(sent.length,1);assert.equal(sent[0].method,'POST');assert.equal(JSON.parse(String(sent[0].body)).expectedConnectionEpoch,snapshot.connectionEpoch);
+  page.unmount();window.history.replaceState({},'','/courses');
+ }
+ const f=fixture();render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ await act(()=>f.disconnect({...snapshot,revision:3,status:'paused'}));assert.equal(f.calls.filter(call=>call.body?.type==='end').length,0);
+ fireEvent.click(await screen.findByRole('button',{name:'结束课堂'}));await waitFor(()=>assert.equal(f.calls.filter(call=>call.body?.type==='end').length,1));
+});
+
+test('a topic closing during RTC negotiation saves the actual claimed epoch before any active snapshot',async()=>{
+ const f=fixture(snapshot,{holdConnect:true}),api=globalThis.fetch;let body:Record<string,unknown>|undefined;
+ globalThis.fetch=async(input,init)=>{if(init?.keepalive)body=JSON.parse(String(init.body));return api(input,init);};
+ render(<Classroom classroomId={snapshot.id} variant="topic" voiceFactory={options=>{const voice=f.voiceFactory(options);return{...voice,async start(){await voice.start();options.onConnectionEpoch?.(7);}};}}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await screen.findByText('正在连接老师…');
+ window.dispatchEvent(new dom.window.Event('pagehide'));assert.equal(body?.expectedConnectionEpoch,7);
+});
+
+test('closing a topic tab during explicit end preserves the final save after its microphone stopped',async()=>{
+ let finishStop!:()=>void;
+ const f=fixture(snapshot,{waitForClose:new Promise(resolve=>{finishStop=resolve;})}),api=globalThis.fetch;
+ let sent=0;globalThis.fetch=async(input,init)=>{if(init?.keepalive)sent++;return api(input,init);};
+ render(<Classroom classroomId={snapshot.id} voiceFactory={f.voiceFactory} variant="topic"/>);
+ fireEvent.click(await screen.findByRole('button',{name:'开始上课'}));await waitFor(()=>assert.equal(f.starts,1));
+ fireEvent.click(screen.getByRole('button',{name:'结束课堂'}));assert.equal(f.stops,1);
+ window.dispatchEvent(new dom.window.Event('pagehide'));assert.equal(sent,1);
+ await act(async()=>finishStop());
 });
 
 test('opening camera shares automatically once voice connects, with no second consent button',async()=>{

@@ -4,12 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Check, ExternalLink } from 'lucide-react';
-import { topicCatalogResponseSchema, topicHistoryResponseSchema, type TopicCard, type TopicHistoryResponse } from '../../lib/topic-learning';
+import { isTopicCourse, topicCatalogResponseSchema, topicHistoryResponseSchema, type TopicCard, type TopicHistoryResponse } from '../../lib/topic-learning';
 import type { TopicPromptPreview } from '../../lib/topic-prompt-preview';
 import type { ClassroomVoiceStart } from '../../lib/classroom-voice-client';
 import { closeTopicVoiceStart, discardTopicVoiceStart, offerTopicVoiceStart, openTopicVoiceStart } from '../../lib/topic-voice-start';
 import { AccountRequestError, accountRequest, childProfile, errorMessage, profileResponse, type ChildProfile } from '../product/account-request';
-import { classroomOptionsResponse, classroomResponse } from '../product/classroom-request';
+import { classroomOptionsResponse, classroomResponse, readClassroom } from '../product/classroom-request';
 import { TopicBackLink, TopicMessage, TopicsHeader, navigateTopic, topicLoginPath, useTopicAccount } from './topics-shell';
 import { TopicPromptPanel } from './topic-prompt-preview';
 
@@ -33,6 +33,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
   const [profileOpen, setProfileOpen] = useState(start), [profile, setProfile] = useState<ChildProfile>(initialProfile);
   const [readiness, setReadiness] = useState<Readiness | null>(null), [prepAttempt, setPrepAttempt] = useState(0);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const publishedTopics = useRef(new Set<string>());
   const next = `/topics/${encodeURIComponent(topicId)}?start=1`;
   useEffect(() => {
     mounted.current = true;
@@ -40,7 +41,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    accountRequest('/topics', topicCatalogResponseSchema, { signal: controller.signal }).then(result => { if (!controller.signal.aborted) { setTopic(result.topics.find(item => item.id === topicId) ?? null); setLoading(false); } }).catch(failure => { if (!controller.signal.aborted) { setLoadError(errorMessage(failure)); setLoading(false); } });
+    accountRequest('/topics', topicCatalogResponseSchema, { signal: controller.signal }).then(result => { if (!controller.signal.aborted) { publishedTopics.current = new Set(result.topics.map(item => item.id)); setTopic(result.topics.find(item => item.id === topicId) ?? null); setLoading(false); } }).catch(failure => { if (!controller.signal.aborted) { setLoadError(errorMessage(failure)); setLoading(false); } });
     return () => controller.abort();
   }, [topicId, attempt]);
   useEffect(() => {
@@ -134,6 +135,25 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
   }
 
   const active = readiness?.status === 'ready' ? readiness.active : null;
+  async function finishPrevious() {
+    if (!active || locked.current) return;
+    locked.current = true; setBusy(true); setError('');
+    try {
+      const { classroom } = await readClassroom(active.id);
+      if (!isTopicCourse(classroom.course)) throw new Error('请从原课程结束课堂。');
+      if (classroom.status !== 'ended') {
+        await accountRequest(`/classrooms/${active.id}/actions`, classroomResponse, { body: {
+          type: 'end', eventId: crypto.randomUUID(), expectedRevision: classroom.revision, expectedConnectionEpoch: classroom.connectionEpoch,
+        } });
+      }
+      if (mounted.current) refreshReadiness();
+    } catch (failure) {
+      if (mounted.current) setError(errorMessage(failure));
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
   const needsProvider = readiness?.status === 'ready' && !readiness.configured;
   return <main className="tk-product tk-topics">
     <TopicsHeader user={account.user} loading={account.loading}/>
@@ -166,6 +186,7 @@ export function TopicDetail({ topicId, start = false, navigate = navigateTopic, 
             {active ? <div className="tk-topic-active">
               <strong>还有一次学习尚未结束</strong>
               <Link href={`/topics/classroom/${active.id}`} className="tk-topic-button is-start">回到正在进行的课堂<ArrowRight size={16}/></Link>
+              {publishedTopics.current.has(active.courseId) && <button type="button" className="tk-topic-text-button" disabled={busy} onClick={()=>{void finishPrevious();}}>结束上次课堂</button>}
             </div> : readiness?.status === 'unavailable' ? <div className="tk-topic-error">
               <p role="alert">{readiness.message}</p>
               <button type="button" className="tk-topic-button is-outline" onClick={refreshReadiness}>重新读取</button>

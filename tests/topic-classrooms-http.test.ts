@@ -49,3 +49,11 @@ test('topic letter evidence is a private read for the signed-in account and exac
  assert.deepEqual(await response.json(),{ok:true,...evidence});
  assert.deepEqual(calls,[['owner',id]]);
 });
+
+test('only end can carry a departure connection epoch on the authenticated actions route',async()=>{
+ const id='00000000-0000-4000-8000-000000000001',origin='http://localhost',calls:unknown[][]=[];
+ const handler=createClassroomHandler({origin,authenticate:async()=>({id:'owner',profileComplete:true}),providers:()=>[],limit:async()=>{},service:{action:async(...args:unknown[])=>{calls.push(args);return{};}} as never});
+ const send=(type:string,epoch:number)=>handler(new Request(origin+'/api/v1/classrooms/'+id+'/actions',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({eventId:id,expectedRevision:1,type,expectedConnectionEpoch:epoch})}));
+ assert.equal((await send('pause',1)).status,400);assert.equal((await send('end',-1)).status,400);
+ assert.equal((await send('end',1)).status,200);assert.deepEqual(calls,[['owner',id,{eventId:id,expectedRevision:1,type:'end',expectedConnectionEpoch:1}]]);
+});

@@ -9,7 +9,7 @@ import {parseTopicHistoryQuery,type TopicCard} from '../topic-learning';
 
 export const preferencesSchema=z.object({provider:z.enum(['qwen','openai','grok']),language:z.enum(['english','bilingual']),style:z.enum(['gentle','focused','strict']),voice:z.enum(['female','male']),soundEffects:z.boolean()}).strict();
 const createSchema=z.object({courseId:z.string().min(1).max(80),preferences:preferencesSchema.optional()}).strict();
-const actionSchema=z.object({eventId:z.string().uuid(),expectedRevision:z.number().int().nonnegative(),type:z.enum(['select','hint','next','skip','pause','resume','end']),objectIds:z.array(z.string().min(1).max(80)).max(5).optional()}).strict();
+const actionSchema=z.object({eventId:z.string().uuid(),expectedRevision:z.number().int().nonnegative(),type:z.enum(['select','hint','next','skip','pause','resume','end']),expectedConnectionEpoch:z.number().int().nonnegative().optional(),objectIds:z.array(z.string().min(1).max(80)).max(5).optional()}).strict().refine(action=>action.expectedConnectionEpoch===undefined||action.type==='end');
 const classroomPath=/^\/classrooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/(?:actions|notes|diagnostics|topic-letter))?$/i;
 export function isClassroomApi(path:string){return ['/api/v1/courses','/api/v1/classroom-options','/api/v1/preferences','/api/v1/classrooms','/api/v1/topics','/api/v1/topics/history'].includes(path)||path.startsWith('/api/v1/classrooms/');}
 type Provider={id:'qwen'|'openai'|'grok';name:string;configured:boolean};

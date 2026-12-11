@@ -18,7 +18,7 @@ function clientFixture(usePrepared = false, replacement?: Promise<MediaStream>) 
   const sent: Record<string, unknown>[] = [], states: string[] = [], errors: string[] = [];
   const offers = controlled<string>(), answers = controlled<void>();
   let callbacks!: DirectMediaCallbacks;
-  const snapshots: ClassroomSnapshot[] = [];
+  const snapshots: ClassroomSnapshot[] = [],leaseEpochs:number[]=[];
   const preparedContext = {} as AudioContext;
   let now = 0, requests = 0, stops = 0, closes = 0, activations = 0, relays = 0;
   const track = { enabled: true, onended: null as (() => void) | null, stop: () => { stops++; } };
@@ -31,7 +31,7 @@ function clientFixture(usePrepared = false, replacement?: Promise<MediaStream>) 
   };
   const client = new ClassroomVoiceClient({
     classroomId: 'lesson', provider: 'openai', directOpenAI: true,
-    onState: state => states.push(state), onLevel() {}, onSnapshot: s => snapshots.push(s), onError: text => errors.push(text),
+    onConnectionEpoch: epoch=>leaseEpochs.push(epoch), onState: state => states.push(state), onLevel() {}, onSnapshot: s => snapshots.push(s), onError: text => errors.push(text),
   }, {
     origin: () => 'https://classroom.example', now: () => now, media: async () => { requests++; return replacement && requests > 1 ? replacement : stream; },
     socket: () => socket as unknown as WebSocket,
@@ -66,8 +66,15 @@ function clientFixture(usePrepared = false, replacement?: Promise<MediaStream>) 
     emit({ type: 'ready', transport: 'webrtc_direct' });
     await starting;
   }
-  return { client, connect, emit, snapshots, requests:()=>requests, offers, sent, states, track, errors, socket, media: () => callbacks, advance: (ms: number) => { now += ms; }, counts: () => ({ stops, closes, activations, relays }) };
+  return { client, connect, emit, snapshots, leaseEpochs, requests:()=>requests, offers, sent, states, track, errors, socket, media: () => callbacks, advance: (ms: number) => { now += ms; }, counts: () => ({ stops, closes, activations, relays }) };
 }
+
+test('a direct topic learns its owned epoch before negotiation can finish',async()=>{
+ const f=clientFixture();const start=f.client.start();void start.catch(()=>{});try{
+  await tick();f.emit({type:'rtc.start',connectionEpoch:7});
+  assert.deepEqual(f.leaseEpochs,[7]);assert.equal(f.sent.length,0);assert(!f.states.includes('connected'));
+ }finally{f.client.dispose();}
+});
 
 test('an ended direct microphone rejoins the same call and respects mute and disposal', async () => {
   for (const dispose of [false, true]) {

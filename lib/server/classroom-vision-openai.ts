@@ -1,4 +1,4 @@
-import { CLASSROOM_VISION_MAX_BASE64, ClassroomVisionError, type ClassroomVisionErrorCode, type ClassroomVisionObservation, type ClassroomVisionObserver } from '../classroom-vision';
+import { CLASSROOM_VISION_MAX_BASE64, REQUESTED_CAMERA_TIMING, ClassroomVisionError, type ClassroomVisionErrorCode, type ClassroomVisionObservation, type ClassroomVisionObserver } from '../classroom-vision';
 
 type Options = { apiKey: string; model?: string; fetch?: typeof globalThis.fetch; timeoutMs?: number };
 const ENDPOINT = 'https://api.openai.com/v1/responses';
@@ -55,10 +55,19 @@ function observation(value: unknown, apiKey: string): ClassroomVisionObservation
   return { visible: parsed.visible, description };
 }
 
-/** Pure injected Responses observer: no environment access, logging, storage or automatic retries. */
+// A plain ECONNRESET can also occur after a billable POST. Node emits this specific
+// TLS handshake error before the connection can carry any application request bytes.
+function disconnectedBeforeTls(error:unknown){
+  if(!(error instanceof TypeError)||!object(error.cause))return false;
+  const cause=error.cause;
+  return cause.code==='ECONNRESET'&&cause.syscall===undefined&&
+    cause.message==='Client network socket disconnected before secure TLS connection was established';
+}
+
+/** Pure injected Responses observer: no environment access, logging or storage. */
 export function createOpenAIClassroomVision(options: Options): ClassroomVisionObserver {
-  const { apiKey } = options, model = options.model ?? 'gpt-4.1-mini', timeoutMs = options.timeoutMs ?? 8000;
-  if (typeof apiKey !== 'string' || !apiKey || apiKey.length > 1024 || /\s/.test(apiKey) || typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(model) || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw unavailable('vision_unavailable');
+  const { apiKey } = options, model = options.model ?? 'gpt-4.1-mini', timeoutMs = options.timeoutMs;
+  if (typeof apiKey !== 'string' || !apiKey || apiKey.length > 1024 || /\s/.test(apiKey) || typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(model) || (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000))) throw unavailable('vision_unavailable');
   const fetcher = options.fetch ?? globalThis.fetch;
   return async (input, signal) => {
     if (signal.aborted) throw unavailable('vision_cancelled');
@@ -70,11 +79,11 @@ export function createOpenAIClassroomVision(options: Options): ClassroomVisionOb
     const cancelled = new Promise<never>((_resolve, reject) => { rejectAbort = () => reject(unavailable(abortCode)); });
     const abort = () => { controller.abort(); rejectAbort(); };
     signal.addEventListener('abort', abort, { once: true });
-    const timeout = setTimeout(()=>{abortCode='vision_timeout';abort();}, timeoutMs);
+    const timeout = setTimeout(()=>{abortCode='vision_timeout';abort();}, timeoutMs ?? (input.onDemandCamera && input.source!=='board' ? REQUESTED_CAMERA_TIMING.httpMs : 8000));
     try {
       if (signal.aborted) abort();
       const request = async () => {
-        const response = await fetcher(ENDPOINT, {
+        const init:RequestInit = {
           method: 'POST', redirect: 'error', signal: controller.signal,
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ model, store: false, instructions: input.source==='board'?`${instructions} This image is the current textbook with the learner's pen marks, not a camera view. Describe the visible added strokes, loops or sketch, their location and relation to printed objects. Do not mistake printed textbook illustration for the learner's drawing. If the marks are unclear, report that without guessing. The voice tutor may discuss the marks or highlight known textbook objects; this observation never decides correctness.`:instructions, max_output_tokens: 256,
@@ -83,7 +92,13 @@ export function createOpenAIClassroomVision(options: Options): ClassroomVisionOb
               { type: 'input_image', image_url: `data:image/jpeg;base64,${input.image}`, detail: 'low' },
             ] }], text: { format: { type: 'json_schema', name: 'classroom_observation', strict: true, schema } },
           }),
-        });
+        };
+        let response:Response;
+        try{response=await fetcher(ENDPOINT,init);}catch(error){
+          if(!input.onDemandCamera||input.source==='board'||!input.canReconnect||!disconnectedBeforeTls(error)||controller.signal.aborted)throw error;
+          if(!await input.canReconnect()||controller.signal.aborted)throw unavailable('vision_cancelled');
+          response=await fetcher(ENDPOINT,init);
+        }
         if (controller.signal.aborted || !response.ok) {
           void response.body?.cancel().catch(() => {});
           throw unavailable(controller.signal.aborted?abortCode:response.status===401||response.status===403?'vision_authentication':response.status===429?'vision_rate_limited':response.status>=500?'vision_provider_unavailable':'vision_request_rejected');

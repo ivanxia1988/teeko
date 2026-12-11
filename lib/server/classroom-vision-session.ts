@@ -1,4 +1,4 @@
-import {CLASSROOM_VISION_MAX_BASE64,CLASSROOM_VISION_MAX_WIDTH,CLASSROOM_VISION_MAX_HEIGHT,CLASSROOM_VISION_OPENAI_INTERVAL_MS,ClassroomVisionError,classroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
+import {CLASSROOM_VISION_MAX_BASE64,CLASSROOM_VISION_MAX_WIDTH,CLASSROOM_VISION_MAX_HEIGHT,CLASSROOM_VISION_OPENAI_INTERVAL_MS,REQUESTED_CAMERA_TIMING,ClassroomVisionError,classroomVisionErrorCode,type ClassroomVisionErrorCode,type ClassroomVisionObserver,type ClassroomVisionObservation,type ClassroomVisionState} from '../classroom-vision';
 
 /** Header inspection only; the provider decodes bounded JPEG, never arbitrary URLs or files. */
 export function decodeClassroomVisionJpeg(image:unknown):{width:number;height:number}|null{
@@ -28,13 +28,11 @@ type Dependencies={
  canSendQwen:()=>boolean;sendQwen:(image:string)=>boolean;
  status:(state:ClassroomVisionState)=>void;sharingChanged:(sharing:boolean)=>void;
  observed:(observation:ClassroomVisionObservation,first:boolean,receipt:ClassroomVisionReceipt)=>void;
- onDemandCamera?:boolean;discarded?:()=>void;invalidated?:()=>void;observe?:ClassroomVisionObserver;
+ onDemandCamera?:boolean;discarded?:(code:ClassroomVisionErrorCode)=>void;invalidated?:()=>void;observe?:ClassroomVisionObserver;
 };
 const integer=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>0&&Number(value)<=2_000_000_000;
 const keys=(value:Record<string,unknown>,allowed:string[])=>Object.keys(value).length===allowed.length&&Object.keys(value).every(key=>allowed.includes(key));
 const OBSERVATION_TTL=8000;
-// A requested image waits for both model inference and a separate acknowledgement by the live teacher.
-export const REQUESTED_CAMERA_TIMING={captureMs:3500,observeMs:10500,evidenceMs:14000} as const;
 const recoverableFrameErrors:ReadonlySet<ClassroomVisionErrorCode>=new Set([
  'vision_timeout','vision_transport','vision_rate_limited','vision_provider_unavailable',
 ]);
@@ -94,7 +92,11 @@ export class ClassroomVisionSession{
   if(this.request||sentAt<this.nextObservationAt)return;
   this.lastSentAt=sentAt;this.nextObservationAt=sentAt+CLASSROOM_VISION_OPENAI_INTERVAL_MS;
   const controller=new AbortController();this.request=controller;
-  void this.deps.observe!({image,contextKey:context.key,objective:context.objective,...(this.deps.source?{source:this.deps.source}:{})},controller.signal).then(async observation=>{
+  const canReconnect=async()=>{
+   if(controller.signal.aborted||!current())return false;
+   try{return await this.deps.authorize()&&!controller.signal.aborted&&current();}catch{return false;}
+  };
+  void this.deps.observe!({image,contextKey:context.key,objective:context.objective,...(this.deps.onDemandCamera?{onDemandCamera:true,canReconnect}:{}),...(this.deps.source?{source:this.deps.source}:{})},controller.signal).then(async observation=>{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key||this.now()-receivedAt>=ttl)return;
    let authorized=false;
    try{authorized=await this.deps.authorize();}catch{
@@ -105,13 +107,14 @@ export class ClassroomVisionSession{
    if(!authorized){this.off('off',undefined,'vision_authorization');return;}
    if(typeof observation.visible!=='boolean'||typeof observation.description!=='string'||!observation.description.trim()||observation.description.length>300)throw new ClassroomVisionError('vision_result_invalid');
    const first=this.firstObservation;this.firstObservation=false;this.waitingForFreshFrame=false;
-   this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs:receivedAt+ttl});this.publish('sharing');
+   const expiresAtMs=Math.min(receivedAt+ttl,this.now()+OBSERVATION_TTL);
+   this.deps.observed(observation,first,{generation,receivedAtMs:receivedAt,expiresAtMs});this.publish('sharing');
    if(this.expiry)clearTimeout(this.expiry);
-   this.expiry=setTimeout(()=>{this.expiry=null;if(!this.closed&&this.active&&generation===this.generation){this.deps.invalidated?.();this.publish('starting');}},Math.max(0,ttl-(this.now()-receivedAt)));this.expiry.unref?.();
+   this.expiry=setTimeout(()=>{this.expiry=null;if(!this.closed&&this.active&&generation===this.generation){this.deps.invalidated?.();this.publish('starting');}},Math.max(0,expiresAtMs-this.now()));this.expiry.unref?.();
   }).catch(error=>{
    if(controller.signal.aborted||this.closed||!this.active||generation!==this.generation||context.key!==this.deps.context().key)return;
    const code=classroomVisionErrorCode(error);
-   if(this.deps.discarded){this.deps.discarded();return;}
+   if(this.deps.discarded){this.deps.discarded(code);return;}
    if(this.deps.source!=='board'&&(code==='vision_result_rejected'||code==='vision_result_invalid')){
     // Discard only the observation. Capture and the normal sampling interval stay active.
     if(this.expiry){clearTimeout(this.expiry);this.expiry=null;this.deps.invalidated?.();}

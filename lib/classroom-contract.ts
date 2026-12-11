@@ -39,7 +39,7 @@ export type ClassroomSnapshot = {
   reportStatus: 'unavailable';
 };
 export type ClassroomAction = {
-  eventId: string; expectedRevision: number;
+  eventId: string; expectedRevision: number; expectedConnectionEpoch?: number;
   type: 'select' | 'hint' | 'next' | 'skip' | 'pause' | 'resume' | 'end';
   objectIds?: string[];
 };

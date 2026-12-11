@@ -32,6 +32,25 @@ async function fixture(t:TestContext,seedCourses:(pool:Pool)=>Promise<void>=publ
  return{pool,owner,other,service,advance:()=>{clock=new Date(clock.getTime()+1000);}};
 }
 
+test('a departing topic tab ends after socket release, cannot end a newer connection, and keeps its letter', {skip:!database}, async t=>{
+ const {service,owner,other}=await fixture(t),classroom=await service.create(owner,'topic-robot');
+ const first=await service.claim(owner,classroom.id);
+ const departure=(expectedConnectionEpoch:number,expectedRevision:number)=>({type:'end' as const,expectedConnectionEpoch,expectedRevision,eventId:randomUUID()});
+ await service.release(owner,classroom.id,first.epoch,first.ownerToken);
+ const next=await service.claim(owner,classroom.id);
+ await assert.rejects(service.action(owner,classroom.id,departure(first.epoch,first.snapshot.revision)),{code:'STALE'});
+ await assert.rejects(service.action(other,classroom.id,departure(next.epoch,next.snapshot.revision)),{code:'NOT_FOUND'});
+ await service.release(owner,classroom.id,next.epoch,next.ownerToken);
+ const action=departure(next.epoch,next.snapshot.revision);
+ const ended=await service.action(owner,classroom.id,action);
+ assert.equal(ended.status,'ended');assert.equal(ended.endReason,'manual');assert.equal((await service.action(owner,classroom.id,action)).revision,ended.revision);
+ const history=await service.topicHistory(owner);assert.equal(history.activeClassroom,null);assert.equal(history.records[0]?.id,classroom.id);
+ assert.equal((await service.topicLetterEvidence(owner,classroom.id)).classroomId,classroom.id);
+ const old=await service.create(owner,'picnic');
+ await assert.rejects(service.action(owner,old.id,departure(old.connectionEpoch,old.revision)),{code:'STALE'});
+ assert.equal((await service.get(owner,old.id)).status,'preflight');
+});
+
 test('topic letters use bounded recorded learner evidence only for an ended owned session',{skip:!database},async t=>{
  const {service,owner,other,advance}=await fixture(t);
  const classroom=await service.create(owner,'topic-robot');

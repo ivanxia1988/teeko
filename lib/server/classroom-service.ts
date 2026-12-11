@@ -445,10 +445,14 @@ export class ClassroomService {
     const row=await this.row(db,accountId,id);await this.settle(db,row);
     const duplicate=await db.query('SELECT 1 FROM teeko_classroom_actions WHERE classroom_id=$1 AND event_id=$2',[id,action.eventId]);
     if(duplicate.rowCount){await this.save(db,row);return this.snapshot(db,row);}
-    if(row.revision!==action.expectedRevision)fail('STALE','课堂状态已更新，请重试。');
+    const course=await this.course(db,row);
+    // The media socket may release before the page's final HTTP request arrives.
+    if(action.expectedConnectionEpoch!==undefined){
+      if(action.type!=='end'||!isTopicCourse(course)||row.connection_epoch!==action.expectedConnectionEpoch)fail('STALE','课堂连接已更新，请重新读取。');
+    }else if(row.revision!==action.expectedRevision)fail('STALE','课堂状态已更新，请重试。');
     if(row.status==='ended'){if(action.type==='end')return this.snapshot(db,row);fail('ENDED','这节课堂已经结束。');}
     this.cancelAssessment(id);
-    const course=await this.course(db,row),step=course.steps[row.step_index],actionStep=row.step_index,previousFeedback=row.feedback?.id;
+    const step=course.steps[row.step_index],actionStep=row.step_index,previousFeedback=row.feedback?.id;
     if(isTopicCourse(course)&&action.type==='select')fail('ACTION_UNAVAILABLE','这个主题通过语音交流，请直接告诉老师。');
     if(action.type==='end')this.finish(row,'manual');
     else if(action.type==='pause'){row.status='paused';row.active_since=null;row.owner_token=null;row.lease_until=null;}

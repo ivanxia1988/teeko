@@ -1,4 +1,7 @@
 import test from 'node:test';
+import {createServer as tcpServer} from 'node:net';
+import {createServer as httpServer} from 'node:http';
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import { createOpenAIClassroomVision } from '../lib/server/classroom-vision-openai';
 
@@ -15,6 +18,75 @@ test('camera observations may describe neutral visible appearance without rating
   return Response.json(result({visible:true,description}));
  }});
  assert.deepEqual(await observer(input,signal()),{visible:true,description});
+});
+
+test('an explicitly requested image may finish after eight seconds while a background frame still times out',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let calls=0;
+ const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async()=>{
+  calls++;await new Promise(resolve=>setTimeout(resolve,9000));return Response.json(result());
+ }});
+ const pending=observer({...input,onDemandCamera:true},signal());
+ const background=assert.rejects(observer({...input,source:'board'},signal()),{code:'vision_timeout'});
+ t.mock.timers.tick(9000);
+ assert.equal((await pending).visible,true);await background;assert.equal(calls,2);
+});
+
+test('a proven Node TLS handshake disconnect can reconnect once with the same image, shared deadline and fresh consent',async t=>{
+ let connections=0;
+ const server=tcpServer(socket=>{connections++;socket.once('data',()=>socket.end());});
+ server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+ const addr=server.address();assert(addr&&typeof addr==='object');
+ for(const permission of ['granted','revoked','cancelled','fails again'] as const){
+  let calls=0,checks=0;
+  const stop=new AbortController();const requests:RequestInit[]=[];
+  const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async(_endpoint,init)=>{
+   calls++;requests.push(init!);
+   if(calls===1||permission==='fails again')return fetch('https://127.0.0.1:'+addr.port,init);
+   return Response.json(result());
+  }});
+  const pending=observer({...input,onDemandCamera:true,canReconnect:async()=>{checks++;if(permission==='cancelled')stop.abort();return permission!=='revoked';}},stop.signal);
+  if(permission==='granted')assert.equal((await pending).visible,true);
+  else await assert.rejects(pending);
+  const retry=permission==='granted'||permission==='fails again';
+  assert.equal(checks,1);assert.equal(calls,retry?2:1);
+  if(retry){assert.equal(requests[0].body,requests[1].body);assert.equal(requests[0].signal,requests[1].signal);}
+ }
+ assert.equal(connections,5);
+});
+
+test('a handshake reconnect uses only the unused portion of the original deadline',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let calls=0;
+ const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async()=>{
+  if(++calls===1){
+   await new Promise(resolve=>setTimeout(resolve,9000));
+   throw new TypeError('fetch failed',{cause:Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'),{code:'ECONNRESET'})});
+  }
+  return new Promise<Response>(()=>{});
+ }});
+ const timedOut=assert.rejects(observer({...input,onDemandCamera:true,canReconnect:async()=>true},signal()),{code:'vision_timeout'});
+ t.mock.timers.tick(9000);await new Promise(r=>setImmediate(r));assert.equal(calls,2);
+ t.mock.timers.tick(5000);await timedOut;
+});
+
+test('a disconnect after receiving the image and a generic reset are never replayed',async t=>{
+ let bodies=0;
+ const server=httpServer((req,res)=>{req.resume();req.on('end',()=>{bodies++;res.destroy();});});
+ server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+ const addr=server.address();assert(addr&&typeof addr==='object');
+ for(const reason of ['read','unknown','rate_limit']){
+  let calls=0,checked=false;
+  const observer=createOpenAIClassroomVision({apiKey:'fixture',fetch:async(_endpoint,init)=>{
+   calls++;
+   if(reason==='read')return fetch('http://127.0.0.1:'+addr.port,init);
+   if(reason==='rate_limit')return new Response(null,{status:429});
+   throw new TypeError('fetch failed',{cause:Object.assign(new Error('read ECONNRESET'),{code:'ECONNRESET',syscall:'read'})});
+  }});
+  await assert.rejects(observer({...input,onDemandCamera:true,canReconnect:async()=>{checked=true;return true;}},signal()));
+  assert.equal(calls,1);assert.equal(checked,false);
+ }
+ assert.equal(bodies,1);
 });
 
 test('vision failures expose fixed diagnostic reasons without provider response content',async()=>{

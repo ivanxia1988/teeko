@@ -1,4 +1,5 @@
 import type {ClassroomSnapshot, PublishedCourse} from '../classroom-contract';
+import {REQUESTED_CAMERA_TIMING} from '../classroom-vision';
 
 const WINGS = 'wings';
 const HIGHLIGHT_TOOL_NAME = 'highlight_objects';
@@ -188,8 +189,8 @@ export class LiveHighlightResponses {
         // The voice teacher delivers this one result. A second Responses continuation would speak twice.
         active.cameraHandled=true;
         clearTimeout(active.timer);
-        active.deadline=performance.now()+26_000;
-        active.timer=setTimeout(()=>this.invalidate(),26_000);active.timer.unref();
+        active.deadline=performance.now()+REQUESTED_CAMERA_TIMING.delegationMs;
+        active.timer=setTimeout(()=>this.invalidate(),REQUESTED_CAMERA_TIMING.delegationMs);active.timer.unref();
         try{camera=await pending;}catch{camera={status:'unavailable'};}
       }
     }

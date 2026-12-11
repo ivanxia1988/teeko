@@ -173,6 +173,20 @@ for(const change of ['stop','task','close','revoke'] as const)test(`queued textb
  now+=350;t.mock.timers.tick(350);await Promise.resolve();await Promise.resolve();assert.equal(sent.length,1);session.close();
 });
 
+test('an on-demand reconnect rechecks classroom permission and the same frame after the async check',async t=>{
+ let stillAuthorized=true,delayAuthorization=false,release!:()=>void,recheck!:(()=>Promise<boolean>);
+ const pending=new Promise<void>(resolve=>{release=resolve;});
+ const session=new ClassroomVisionSession({provider:'openai',onDemandCamera:true,context:()=>({key:'c:1:0',objective:'Look.'}),
+  authorize:async()=>{if(delayAuthorization)await pending;return stillAuthorized;},canSendQwen:()=>false,sendQwen:()=>false,status:()=>{},sharingChanged:()=>{},observed:()=>{},
+  observe:async frame=>{assert(frame.canReconnect);recheck=frame.canReconnect;return new Promise(()=>{});}
+ });
+ t.after(()=>session.close());
+ await session.handle({type:'vision.start',generation:1});await session.handle(frame());
+ assert.equal(await recheck(),true);stillAuthorized=false;assert.equal(await recheck(),false);
+ stillAuthorized=true;delayAuthorization=true;const afterPermission=recheck();
+ session.contextChanged();release();assert.equal(await afterPermission,false);
+});
+
 test('observation scheduling retains the original frame receipt and expiry after a slow classifier',async()=>{
  let now=10000,resolve!:(value:{visible:boolean;description:string})=>void;const receipts:unknown[]=[];
  const session=new ClassroomVisionSession({provider:'openai',now:()=>now,context:()=>({key:'c:1:0',objective:'Look.'}),authorize:async()=>true,canSendQwen:()=>false,sendQwen:()=>false,status:()=>{},sharingChanged:()=>{},observed:(_value,_first,receipt)=>receipts.push(receipt),observe:()=>new Promise(r=>{resolve=r;})});

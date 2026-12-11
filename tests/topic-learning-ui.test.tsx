@@ -259,6 +259,21 @@ test('a new account saves its profile before reading classroom preferences and s
   assert.deepEqual(calls.find(call => call.path.endsWith('/classrooms'))?.body, { courseId: 'topic-robot' });
 });
 
+test('an interrupted topic session can be ended from detail without reopening the classroom or microphone',async()=>{
+ const original=handler;let ended=false,mic=0;
+ Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{mic++;throw Error('must not start media');}}});
+ handler=call=>{
+  if(call.path.endsWith('/auth/state'))return ok({user,flow:null});
+  if(call.path.includes('/topics/history'))return ok({...emptyHistory,activeClassroom:ended?null:{id,courseId:'topic-robot',status:'paused',provider:'qwen'}});
+  if(call.path.endsWith('/classrooms/'+id))return ok({classroom:{...snapshot,status:'paused',revision:7,connectionEpoch:2}});
+  if(call.path.endsWith('/actions')){assert.equal(call.body?.type,'end');assert.equal(call.body?.expectedConnectionEpoch,2);ended=true;return ok({classroom:{...snapshot,status:'ended',revision:8,endReason:'manual',endedAt:'2026-11-21T00:01:00Z'}});}
+  return original(call);
+ };
+ render(<TopicDetail topicId="topic-robot" navigate={()=>assert.fail('must not navigate')}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'结束上次课堂'}));
+ await screen.findByRole('button',{name:'开始上课'});assert(ended);assert.equal(mic,0);
+});
+
 test('an unfinished original classroom is offered for recovery and never replaced with a new topic session', async () => {
   const original = handler;
   handler = call => call.path.endsWith('/auth/state') ? ok({ user, flow: null }) : call.path.includes('/topics/history') ? ok({ ...emptyHistory, activeClassroom: { id, courseId: 'picnic', status: 'paused', provider: 'qwen' } }) : original(call);
